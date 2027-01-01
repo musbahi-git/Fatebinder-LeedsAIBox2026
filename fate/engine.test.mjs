@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { weaveFate, listFates, scoreIntents, summariseChronicle, FATES } from './engine.js';
+import { LEXICON, ARCHETYPES, SEVERITIES } from './catalogue.js';
 
 const actor = { id: 'a1', name: 'Mira' };
 const party = [
@@ -195,4 +196,31 @@ test('every one of the 120 fates produces a usable payload', () => {
     assert.ok(r.title.length > 4, answer);
     assert.ok(r.next_question.length > 10, answer);
   }
+});
+
+test('every archetype and every severity is reachable', () => {
+  // Cosine similarity ignores magnitude, so words that only carry intensity can
+  // move the severity band without changing which archetype is chosen. That is
+  // what makes the whole 24 x 5 grid available rather than a diagonal slice.
+  const neutral = ['the', 'and', 'then', 'it', 'we', 'to', 'of', 'in', 'on', 'that',
+    'this', 'there', 'here', 'is', 'was', 'be', 'so', 'at', 'for'].filter((w) => !LEXICON[w]);
+  const pad = (n) => Array.from({ length: n }, (_, i) => neutral[i % neutral.length]).join(' ');
+
+  const hits = new Set();
+  for (const key of Object.keys(LEXICON)) {
+    const word = key.replace(/_/g, ' ');
+    const answers = [word];
+    for (const n of [3, 6, 9, 12, 16, 20, 25, 30, 36, 42]) answers.push(`${word} ${pad(n)}`.trim());
+    for (const n of [1, 2, 3, 4]) answers.push(`${Array(n).fill('very').join(' ')} ${word}`);
+    for (const n of [2, 4, 6]) answers.push(`${Array(n).fill('maybe').join(' ')} ${word}`);
+    for (const answer of answers) {
+      hits.add(weaveFate({ answer, actor, party, seed: 'reach' }).fateId);
+    }
+  }
+
+  const archetypes = new Set([...hits].map((id) => id.split('.')[0]));
+  const severities = new Set([...hits].map((id) => id.split('.')[1]));
+  assert.equal(archetypes.size, ARCHETYPES.length, 'every archetype should be reachable');
+  assert.equal(severities.size, SEVERITIES.length, 'every severity should be reachable');
+  assert.ok(hits.size >= 100, `expected most of the table to be reachable, got ${hits.size}`);
 });
