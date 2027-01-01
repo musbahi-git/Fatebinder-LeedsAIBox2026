@@ -86,3 +86,23 @@ test('a phone can walk, look, dig, answer and pause', async ({ page }) => {
   await expect.poll(async () => (await snapshot(page)).playing).toBe(true);
   expect(errors).toEqual([]);
 });
+
+test('a phone that reports its glass as a stylus still plays by thumb', async ({ page }) => {
+  await page.addInitScript(() => {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = (query) => (/pointer|hover/.test(query) ? real('not all') : real(query));
+  });
+  await page.goto('/');
+  await page.waitForFunction(() => window.__fatebinder);
+  await expect(page.locator('body')).toHaveClass(/touch/);
+  await expect(page.locator('#instructions')).not.toContainText('Left click', { useInnerText: true });
+});
+
+test('holding a finger on a button does not select its words', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForFunction(() => window.__fatebinder);
+  const selectable = (selector) => page.locator(selector).evaluate((element) => getComputedStyle(element).userSelect);
+  expect(await selectable('#start-crew')).toBe('none');
+  expect(await selectable('#start-name')).toBe('text');
+  expect(await selectable('#fate-answer')).toBe('text');
+});

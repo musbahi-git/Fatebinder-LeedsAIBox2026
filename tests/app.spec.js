@@ -200,3 +200,10 @@ test('a browser with no 3D says so instead of showing nothing', async ({ page })
   await expect(page.locator('#start-status')).toContainText('hardware acceleration');
   await expect(page.locator('#start-solo')).toBeDisabled();
 });
+
+test('a short window scrolls the start screen instead of cutting off its title', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 380 });
+  await page.goto('/');
+  await page.waitForFunction(() => window.__fatebinder);
+  expect((await page.locator('#instructions h1').boundingBox()).y).toBeGreaterThanOrEqual(0);
+});

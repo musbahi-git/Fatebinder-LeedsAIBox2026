@@ -233,7 +233,10 @@ function setTouching(on) {
   fitInterface();
   document.querySelector('.cutscene-skip').textContent = on ? 'Tap to skip' : 'Any key to skip';
 }
-setTouching(window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true);
+// Some Android phones report their glass as a stylus, which fails the usual
+// question about a coarse pointer, so one that can be touched is taken at its word.
+setTouching(window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true
+  || (/Android/.test(navigator.userAgent) && navigator.maxTouchPoints > 0));
 
 document.addEventListener('pointerdown', (e) => {
   if (!controls.isLocked) setTouching(e.pointerType !== 'mouse');

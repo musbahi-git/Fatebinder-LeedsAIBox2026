@@ -21,3 +21,6 @@ playwright/.cache/
 # release builds
 /dist/
 /desktop/node_modules/
+
+# Left behind by an Android emulator
+*.img

@@ -303,7 +303,7 @@
         /* ── Start screen ──────────────────────────────────────── */
         #instructions {
             position: absolute; inset: 0; z-index: 10;
-            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            display: flex; flex-direction: column; justify-content: safe center; align-items: center;
             background:
                 radial-gradient(ellipse at 50% 38%, rgba(70, 8, 0, 0.55), rgba(0, 0, 0, 0.92) 70%),
                 rgba(0, 0, 0, 0.72);
@@ -396,7 +396,8 @@
 
         /* ── Playing by thumb ──────────────────────────────────── */
         #touch { display: none; }
-        body.touch { touch-action: manipulation; overscroll-behavior: none; }
+        body.touch { touch-action: manipulation; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        body.touch input, body.touch textarea { user-select: text; -webkit-user-select: text; }
         body.touch.playing #touch { display: block; }
         body.touch .for-mouse, body:not(.touch) .for-touch { display: none !important; }
         #touch, #touch * { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -639,7 +640,7 @@
                 <label class="start-field"><span>Your name</span>
                     <input id="start-name" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Any name will do"></label>
                 <label class="start-field"><span>Cave name</span>
-                    <input id="start-cave" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Empty for the open cave"></label>
+                    <input id="start-cave" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Open cave if blank"></label>
             </div>
             <div class="start-actions">
                 <button class="start-btn primary" id="start-solo" type="button">Enter alone</button>
