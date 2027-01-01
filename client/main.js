@@ -205,7 +205,7 @@ let fateChronicle   = [];       // every fate woven this session, in order
 // ─────────────────────────────────────────────────────────────
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x440000);
-scene.fog        = new THREE.Fog(0x440000, 10, 60);
+scene.fog        = new THREE.Fog(0x440000, 12, 70);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -216,6 +216,12 @@ scene.add(new THREE.HemisphereLight(0xff6600, 0x440000, 1.0));
 const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
 dirLight.position.set(10, 20, 10);
 scene.add(dirLight);
+
+// A lamp on the player, so rock close enough to mine is always readable.
+const helmetLight = new THREE.PointLight(0xffd2a1, 1.6, 26, 1.6);
+helmetLight.position.set(0.2, 0.1, 0);
+camera.add(helmetLight);
+scene.add(camera);
 
 const controls = new PointerLockControls(camera, document.body);
 const instructions = document.getElementById('instructions');
@@ -245,6 +251,7 @@ class Chunk {
     this.voxels = new Uint8Array(CHUNK_VOLUME);
     this.meshes = [];
     this.requested = false;
+    this.loaded = false;
     this.request();
   }
 
@@ -259,6 +266,7 @@ class Chunk {
   applyData(voxels) {
     this.voxels = Uint8Array.from(voxels);
     this.requested = true;
+    this.loaded = true;
     this.buildMesh();
   }
 
@@ -351,6 +359,7 @@ document.addEventListener('keydown', e => {
     case 'ArrowLeft':  case 'KeyA': moveLeft     = true; break;
     case 'ArrowDown':  case 'KeyS': moveBackward = true; break;
     case 'ArrowRight': case 'KeyD': moveRight    = true; break;
+    case 'Space': if (controls.isLocked && onGround) { velocity.y = 7.0; onGround = false; } break;
   }
 });
 document.addEventListener('keyup', e => {
@@ -480,6 +489,7 @@ function connect() {
       for (const uuid in otherPlayers) {
         if (!sync.players[uuid]) { scene.remove(otherPlayers[uuid].mesh); delete otherPlayers[uuid]; }
       }
+      document.getElementById('hud-ping').innerText = `Crew: ${Object.keys(sync.players).length}`;
 
       if (sync.chunk_deltas) {
         const grouped = new Map();
@@ -504,7 +514,8 @@ function connect() {
     if (msg.Welcome) {
       myId = msg.Welcome.id;
       console.log('[WS] Welcome, my id:', myId);
-      camera.position.set(8, 32, 8);
+      velocity.set(0, 0, 0);
+      spawned = false;
       return;
     }
 
@@ -779,30 +790,165 @@ document.addEventListener('mousedown', e => {
 });
 
 // ─────────────────────────────────────────────────────────────
+//  WALKING THE WORLD
+// ─────────────────────────────────────────────────────────────
+const UP            = new THREE.Vector3(0, 1, 0);
+const forwardVec    = new THREE.Vector3();
+const rightVec      = new THREE.Vector3();
+const PLAYER_RADIUS = 0.35;
+const EYE_HEIGHT    = 1.6;
+const GRAVITY       = 19.6;
+let onGround        = false;
+let spawned         = false;
+
+// The server owns the voxels, so ask it rather than guessing at noise.
+function solidAt(bx, by, bz) {
+  const size = CHUNK_SIZE;
+  const cx = Math.floor(bx / size), cy = Math.floor(by / size), cz = Math.floor(bz / size);
+  const chunk = chunks[`${cx},${cy},${cz}`];
+  if (!chunk) return false;
+  const lx = bx - cx * size, ly = by - cy * size, lz = bz - cz * size;
+  return chunk.voxels[lx + ly * size + lz * size * size] >= 1;
+}
+
+function chunkLoadedAt(x, y, z) {
+  const size = CHUNK_SIZE;
+  const chunk = chunks[`${Math.floor(x / size)},${Math.floor(y / size)},${Math.floor(z / size)}`];
+  return !!chunk && chunk.loaded;
+}
+
+// Nearest patch of open floor with room to stand and step, so nobody starts
+// wedged in a pocket of rock.
+function findSpawn() {
+  let best = null, bestDist = Infinity;
+  let fallback = null, fallbackDist = Infinity;
+  for (const [key, c] of Object.entries(chunks)) {
+    if (!c.loaded) continue;
+    const [cx, cy, cz] = key.split(',').map(Number);
+    for (let i = 0; i < c.voxels.length; i++) {
+      if (c.voxels[i] < 1) continue;
+      const x = i % CHUNK_SIZE, y = Math.floor(i / CHUNK_SIZE) % CHUNK_SIZE, z = Math.floor(i / (CHUNK_SIZE * CHUNK_SIZE));
+      const wx = cx * CHUNK_SIZE + x, wy = cy * CHUNK_SIZE + y, wz = cz * CHUNK_SIZE + z;
+      if (solidAt(wx, wy + 1, wz) || solidAt(wx, wy + 2, wz)) continue;
+      const d = wx * wx + wz * wz;
+      if (d < fallbackDist) { fallbackDist = d; fallback = [wx, wy + 2.1, wz]; }
+      let roomy = true;
+      for (let dx = -1; dx <= 1 && roomy; dx++)
+        for (let dz = -1; dz <= 1 && roomy; dz++)
+          for (let dy = 1; dy <= 2 && roomy; dy++)
+            if (solidAt(wx + dx, wy + dy, wz + dz)) roomy = false;
+      if (roomy && d < bestDist) { bestDist = d; best = [wx, wy + 2.1, wz]; }
+    }
+  }
+  return best ?? fallback;
+}
+
+// Nearest air above a point inside rock.
+function liftOut(x, y, z) {
+  for (let dy = 0; dy <= 10; dy += 0.25) {
+    if (!bodyHits(x, y + dy, z)) return y + dy;
+  }
+  return y;
+}
+
+// True if a body standing at eye height y would overlap rock.
+function bodyHits(x, y, z) {
+  const minX = Math.round(x - PLAYER_RADIUS), maxX = Math.round(x + PLAYER_RADIUS);
+  const minY = Math.round(y - EYE_HEIGHT + 0.05), maxY = Math.round(y + 0.15);
+  const minZ = Math.round(z - PLAYER_RADIUS), maxZ = Math.round(z + PLAYER_RADIUS);
+  for (let bx = minX; bx <= maxX; bx++)
+    for (let by = minY; by <= maxY; by++)
+      for (let bz = minZ; bz <= maxZ; bz++)
+        if (solidAt(bx, by, bz)) return true;
+  return false;
+}
+
+// ─────────────────────────────────────────────────────────────
 //  RENDER LOOP
 // ─────────────────────────────────────────────────────────────
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
-  const delta = (now - prevTime) / 1000;
+  const delta = Math.min((now - prevTime) / 1000, 0.1);
   prevTime = now;
 
   updateWorld();
 
-  if (controls.isLocked) {
-    velocity.x -= velocity.x * 10.0 * delta;
-    velocity.z -= velocity.z * 10.0 * delta;
-    velocity.y -= 9.8 * 2.0 * delta;
-    direction.z = Number(moveForward) - Number(moveBackward);
-    direction.x = Number(moveRight) - Number(moveLeft);
-    direction.normalize();
-    const speed = 50.0;
-    if (moveForward || moveBackward) velocity.z -= direction.z * speed * delta;
-    if (moveLeft   || moveRight)    velocity.x -= direction.x * speed * delta;
-    controls.moveRight(-velocity.x * delta);
-    controls.moveForward(-velocity.z * delta);
-    camera.position.y += velocity.y * delta;
-    if (camera.position.y < 32) { velocity.y = 0; camera.position.y = 32; }
+  if (!spawned) {
+    // Wait for the voxels, then take the nearest patch of open floor.
+    const spot = findSpawn();
+    if (spot) {
+      camera.position.set(spot[0], spot[1], spot[2]);
+      velocity.set(0, 0, 0);
+      spawned = true;
+      onGround = true;
+    }
+  }
+
+  if (controls.isLocked && spawned) {
+    if (bodyHits(camera.position.x, camera.position.y, camera.position.z)) {
+      // Caught inside rock (bad spawn, or terrain arrived late): step out.
+      camera.position.y = liftOut(camera.position.x, camera.position.y, camera.position.z);
+      velocity.set(0, 0, 0);
+    } else {
+      // Exponential damping, so slow frames cannot make the solver overshoot.
+      const damp = Math.exp(-10.0 * delta);
+      velocity.x *= damp;
+      velocity.z *= damp;
+      direction.z = Number(moveForward) - Number(moveBackward);
+      direction.x = Number(moveRight) - Number(moveLeft);
+      direction.normalize();
+      const speed = 50.0;
+      if (moveForward || moveBackward) velocity.z -= direction.z * speed * delta;
+      if (moveLeft   || moveRight)    velocity.x -= direction.x * speed * delta;
+      const planar = Math.hypot(velocity.x, velocity.z);
+      if (planar > 6) { velocity.x *= 6 / planar; velocity.z *= 6 / planar; }
+
+      // One axis at a time, so a wall stops you instead of swallowing you.
+      camera.getWorldDirection(forwardVec);
+      forwardVec.y = 0;
+      forwardVec.normalize();
+      rightVec.crossVectors(forwardVec, UP).normalize();
+
+      const dx = rightVec.x * -velocity.x * delta + forwardVec.x * -velocity.z * delta;
+      const dz = rightVec.z * -velocity.x * delta + forwardVec.z * -velocity.z * delta;
+
+      const nextX = camera.position.x + dx;
+      if (bodyHits(nextX, camera.position.y, camera.position.z)) velocity.x = 0;
+      else camera.position.x = nextX;
+
+      const nextZ = camera.position.z + dz;
+      if (bodyHits(camera.position.x, camera.position.y, nextZ)) velocity.z = 0;
+      else camera.position.z = nextZ;
+
+      // Gravity, then settle onto whatever is underfoot. Hold still while the
+      // ground below has not arrived, so nobody drops through unloaded space.
+      if (chunkLoadedAt(camera.position.x, camera.position.y - 3, camera.position.z)) {
+        velocity.y = Math.max(velocity.y - GRAVITY * delta, -40);
+        onGround = false;
+        // Small steps, so a slow frame cannot skip straight through the floor.
+        let remaining = velocity.y * delta;
+        let guard = 0;
+        while (Math.abs(remaining) > 0.0001 && guard++ < 240) {
+          const dir = Math.sign(remaining);
+          const stepY = Math.abs(remaining) > 0.3 ? dir * 0.3 : remaining;
+          const testY = camera.position.y + stepY;
+          if (bodyHits(camera.position.x, testY, camera.position.z)) {
+            let gap = 0;
+            while (gap < Math.abs(stepY) && !bodyHits(camera.position.x, camera.position.y + dir * (gap + 0.02), camera.position.z)) gap += 0.02;
+            camera.position.y += dir * gap;
+            onGround = dir < 0;
+            velocity.y = 0;
+            break;
+          }
+          camera.position.y = testY;
+          remaining -= stepY;
+        }
+      }
+
+      // Through a hole in the world: put the player back on solid ground.
+      if (camera.position.y < -70) spawned = false;
+    }
   }
 
   for (let i = particles.length - 1; i >= 0; i--) {

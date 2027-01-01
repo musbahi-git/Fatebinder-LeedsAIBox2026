@@ -38,6 +38,7 @@ Players mine procedural Martian caves in first-person with VR support. Crew acti
 
 ### Core controls
 1. *WASD* to move around
+1. *Space* to jump
 1. Mouse or VR direction to look around
 1. left click to mine
 1. right click to attack enemies
