@@ -68,6 +68,20 @@ pub struct Chunk {
 
 }
 
+// Deterministic value in [0,1) for a world position. Keeps ore placement stable
+// between requests so a chunk looks the same every time it is generated.
+fn scatter(wx: i32, wy: i32, wz: i32, salt: u32) -> f64 {
+	let mut h = (wx as u32)
+		.wrapping_mul(0x9E37_79B1)
+		^ (wy as u32).wrapping_mul(0x85EB_CA77)
+		^ (wz as u32).wrapping_mul(0xC2B2_AE3D)
+		^ salt;
+	h ^= h >> 15;
+	h = h.wrapping_mul(0x2545_F491);
+	h ^= h >> 13;
+	(h as f64) / (u32::MAX as f64)
+}
+
 impl Chunk {
 	pub fn generate(x: i32, y:i32, z:i32) -> Self {
 
@@ -78,34 +92,50 @@ impl Chunk {
 
 
 
+		// A voxel is rock where the field is dense enough. Ore shows up as seams on
+		// rock faces that meet open air, so it can be seen and mined from outside.
+		// Burying it in the densest cores left it invisible and effectively
+		// unreachable, since there is no way to know where to dig.
+		let density_at = |wx: i32, wy: i32, wz: i32| -> f64 {
+			perlin.get([wx as f64 / 32.0, wy as f64 / 32.0, wz as f64 / 32.0])
+		};
+		const SOLID: f64 = 0.3;
+		const ORE_CHANCE: f64 = 0.14;
+		const GEM_SHARE: f64 = 0.18;
+
 		for lx in 0..CHUNK_SIZE {
 			for ly in 0..CHUNK_SIZE {
 				for lz in 0..CHUNK_SIZE {
-					let world_x = (x as f64) * CHUNK_SIZE as f64 + lx as f64;
-					let world_y = (y as f64) * CHUNK_SIZE as f64 + ly as f64;
-					let world_z = (z as f64) * CHUNK_SIZE as f64 + lz as f64;
+					let wx = x * CHUNK_SIZE as i32 + lx as i32;
+					let wy = y * CHUNK_SIZE as i32 + ly as i32;
+					let wz = z * CHUNK_SIZE as i32 + lz as i32;
+					let density = density_at(wx, wy, wz);
 
+					if density <= SOLID {
+						voxels[lx][ly][lz] = Voxel::empty();
+						continue;
+					}
 
+					let mut exposed = false;
+					for (dx, dy, dz) in [
+						(1, 0, 0), (-1, 0, 0),
+						(0, 1, 0), (0, -1, 0),
+						(0, 0, 1), (0, 0, -1),
+					] {
+						if density_at(wx + dx, wy + dy, wz + dz) <= SOLID {
+							exposed = true;
+							break;
+						}
+					}
 
-
-					let density = perlin.get([
-						world_x / 32.0,
-						world_y / 32.0,
-						world_z / 32.0,
-					]);
-
-					voxels[lx][ly][lz] = if density > 0.3 {
-						if density > 0.7 {
-							if rand::random::<f64>() > 0.8 {
-								Voxel::gem()
-							} else {
-								Voxel::ore()
-							}
+					voxels[lx][ly][lz] = if exposed && scatter(wx, wy, wz, 0x1234_5678) < ORE_CHANCE {
+						if scatter(wx, wy, wz, 0x9E37_79B9) < GEM_SHARE {
+							Voxel::gem()
 						} else {
-							Voxel::wall()
+							Voxel::ore()
 						}
 					} else {
-						Voxel::empty()
+						Voxel::wall()
 					};
 				}
 			}

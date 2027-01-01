@@ -8,6 +8,7 @@ pub enum ClientMessage {
     Join { room_id: String, name: String },
     Move { position: [f32; 3], rotation: [f32; 2] },
     Mine { chunk_x: i32, chunk_y: i32, chunk_z: i32, x: usize, y: usize, z: usize },
+    RequestChunk { chunk_x: i32, chunk_y: i32, chunk_z: i32 },
     MoralChoice { question: String, answer: String },
     ResolvedMoralChoice {
         player_id: Uuid,

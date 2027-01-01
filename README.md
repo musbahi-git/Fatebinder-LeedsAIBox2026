@@ -45,8 +45,11 @@ Players mine procedural Martian caves in first-person with VR support. Crew acti
 ## World
 
 Procedural Martian Caves (3D Perlin noise)
-16X16X16 voxel chunks generated on demand
-red walls, ore deposites, gems, hazards
+16X16X16 voxel chunks served by the game server on request, so every player sees
+the same rock
+red walls, ore deposits, gems, hazards
+ore and gems sit on open rock faces rather than buried in solid stone, so they can
+be spotted and reached
 
 ### Multiplayer
 - Socket.io rooms (share the regular qr code to join)

@@ -147,6 +147,18 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                     ClientMessage::Move { position, rotation } => {
                         state_lock.move_player(client_id, position, rotation);
                     }
+                    ClientMessage::RequestChunk { chunk_x, chunk_y, chunk_z } => {
+                        let voxels = state_lock.chunk_voxels(chunk_x, chunk_y, chunk_z);
+                        let data = ServerMessage::ChunkData {
+                            chunk: [chunk_x, chunk_y, chunk_z],
+                            voxels,
+                        };
+                        if let Ok(reg_lock) = registry.try_read() {
+                            if let Some(sender) = reg_lock.get(&client_id) {
+                                let _ = sender.send(data);
+                            }
+                        }
+                    }
                     ClientMessage::Mine { chunk_x, chunk_y, chunk_z, x, y, z } => {
                         let got_ore = state_lock.mine(client_id, (chunk_x, chunk_y, chunk_z), x, y, z);
                         if got_ore {

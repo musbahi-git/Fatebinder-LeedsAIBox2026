@@ -59,7 +59,7 @@ impl GameState {
         if let Some(chunk) = self.chunks.get_mut(cx, cy, cz) {
             if let Some(voxel) = chunk.get_voxel(vx, vy, vz) {
                 if voxel.solid {
-                    got_ore = voxel.ore;
+                    got_ore = voxel.ore || voxel.gem;
                     let empty_voxel = Voxel::empty();
                     let _ = chunk.set_voxel(vx, vy, vz, empty_voxel);
                     
@@ -80,6 +80,23 @@ impl GameState {
             }
         }
         got_ore
+    }
+
+    /// Flat voxel volume for one chunk: 0 empty, 1 wall, 2 ore, 3 gem.
+    /// Indexed x + y*CHUNK_SIZE + z*CHUNK_SIZE*CHUNK_SIZE to match the client.
+    pub fn chunk_voxels(&mut self, cx: i32, cy: i32, cz: i32) -> Vec<u8> {
+        use crate::world::chunk::CHUNK_SIZE;
+        let chunk = self.chunks.get_or_generate(cx, cy, cz);
+        let mut out = Vec::with_capacity(CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE);
+        for z in 0..CHUNK_SIZE {
+            for y in 0..CHUNK_SIZE {
+                for x in 0..CHUNK_SIZE {
+                    let v = chunk.get_voxel(x, y, z).unwrap();
+                    out.push(if v.gem { 3 } else if v.ore { 2 } else if v.solid { 1 } else { 0 });
+                }
+            }
+        }
+        out
     }
 
     pub fn snapshot_room(&mut self, room: &str) -> StateSyncData {

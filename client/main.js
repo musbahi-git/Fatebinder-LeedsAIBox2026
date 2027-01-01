@@ -8,7 +8,6 @@
 
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
-import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 import { weaveFate, summariseChronicle } from '../fate/engine.js';
 
 // ─────────────────────────────────────────────────────────────
@@ -227,64 +226,87 @@ controls.addEventListener('unlock', () => { instructions.style.display = 'flex';
 // ─────────────────────────────────────────────────────────────
 //  PROCEDURAL WORLD
 // ─────────────────────────────────────────────────────────────
-const simplex = new SimplexNoise();
 const voxelGeometry = new THREE.BoxGeometry(1, 1, 1);
-const voxelMaterial = new THREE.MeshLambertMaterial({ color: 0xcc4400 });
+// The server owns the world. 0 = empty, 1 = wall, 2 = ore, 3 = gem.
+const VOXEL_MATERIALS = [
+  null,
+  new THREE.MeshLambertMaterial({ color: 0xcc4400 }),
+  new THREE.MeshLambertMaterial({ color: 0xffc23d, emissive: 0x8a5200 }),
+  new THREE.MeshLambertMaterial({ color: 0x4fe3ff, emissive: 0x0a4a55 }),
+];
+const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
 
 class Chunk {
   constructor(cx, cy, cz) {
     this.cx = cx; this.cy = cy; this.cz = cz;
-    this.voxels = new Int8Array(CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE);
-    this.mesh = null;
-    this.generate();
+    this.voxels = new Uint8Array(CHUNK_VOLUME);
+    this.meshes = [];
+    this.requested = false;
+    this.request();
+  }
+
+  request() {
+    if (this.requested || !ws || ws.readyState !== WebSocket.OPEN) return;
+    this.requested = true;
+    ws.send(JSON.stringify({
+      RequestChunk: { chunk_x: this.cx, chunk_y: this.cy, chunk_z: this.cz },
+    }));
+  }
+
+  applyData(voxels) {
+    this.voxels = Uint8Array.from(voxels);
+    this.requested = true;
     this.buildMesh();
   }
 
-  generate() {
-    const ox = this.cx * CHUNK_SIZE, oy = this.cy * CHUNK_SIZE, oz = this.cz * CHUNK_SIZE;
-    let i = 0;
-    for (let z = 0; z < CHUNK_SIZE; z++) {
-      for (let y = 0; y < CHUNK_SIZE; y++) {
-        for (let x = 0; x < CHUNK_SIZE; x++) {
-          const nx = (ox + x) / 15, ny = (oy + y) / 15, nz = (oz + z) / 15;
-          if (simplex.noise3d(nx, ny, nz) > 0.3) this.voxels[i] = 1;
-          i++;
-        }
-      }
-    }
-  }
-
   buildMesh() {
-    if (this.mesh) { scene.remove(this.mesh); if (this.mesh.geometry !== voxelGeometry) this.mesh.geometry.dispose(); }
-    let count = 0;
-    for (let i = 0; i < this.voxels.length; i++) if (this.voxels[i] === 1) count++;
-    if (count === 0) return;
-    this.mesh = new THREE.InstancedMesh(voxelGeometry, voxelMaterial, count);
+    for (const m of this.meshes) { scene.remove(m); m.dispose(); }
+    this.meshes = [];
+    const counts = [0, 0, 0];
+    for (let i = 0; i < this.voxels.length; i++) {
+      const t = this.voxels[i];
+      if (t >= 1 && t <= 3) counts[t - 1]++;
+    }
+    if (counts[0] + counts[1] + counts[2] === 0) return;
+    const built = [null, null, null];
+    for (let t = 0; t < 3; t++) {
+      if (counts[t] === 0) continue;
+      built[t] = new THREE.InstancedMesh(voxelGeometry, VOXEL_MATERIALS[t + 1], counts[t]);
+      built[t].userData.voxelType = t + 1;
+    }
     const dummy = new THREE.Object3D();
-    let idx = 0;
+    const placed = [0, 0, 0];
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let y = 0; y < CHUNK_SIZE; y++) {
         for (let x = 0; x < CHUNK_SIZE; x++) {
-          if (this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] === 1) {
-            dummy.position.set(this.cx * CHUNK_SIZE + x, this.cy * CHUNK_SIZE + y, this.cz * CHUNK_SIZE + z);
-            dummy.updateMatrix();
-            this.mesh.setMatrixAt(idx++, dummy.matrix);
-          }
+          const t = this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE];
+          if (t < 1 || t > 3) continue;
+          dummy.position.set(
+            this.cx * CHUNK_SIZE + x,
+            this.cy * CHUNK_SIZE + y,
+            this.cz * CHUNK_SIZE + z,
+          );
+          dummy.updateMatrix();
+          built[t - 1].setMatrixAt(placed[t - 1]++, dummy.matrix);
         }
       }
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
-    scene.add(this.mesh);
+    for (const m of built) {
+      if (!m) continue;
+      m.instanceMatrix.needsUpdate = true;
+      scene.add(m);
+      this.meshes.push(m);
+    }
   }
 
-  setVoxel(x, y, z, solid) {
+  setVoxel(x, y, z, type) {
     if (x < 0 || y < 0 || z < 0 || x >= CHUNK_SIZE || y >= CHUNK_SIZE || z >= CHUNK_SIZE) return;
-    this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] = solid ? 1 : 0;
+    this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] = type;
   }
 
   removeVoxel(x, y, z) {
     const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-    if (this.voxels[idx] === 1) { this.voxels[idx] = 0; this.buildMesh(); return true; }
+    if (this.voxels[idx] >= 1) { this.voxels[idx] = 0; this.buildMesh(); return true; }
     return false;
   }
 }
@@ -300,12 +322,13 @@ function updateWorld() {
         const key = `${pcx + x},${pcy + y},${pcz + z}`;
         activeChunks.add(key);
         if (!chunks[key]) chunks[key] = new Chunk(pcx + x, pcy + y, pcz + z);
+        else chunks[key].request();
       }
     }
   }
   for (const key in chunks) {
     if (!activeChunks.has(key)) {
-      if (chunks[key].mesh) scene.remove(chunks[key].mesh);
+      for (const m of chunks[key].meshes) { scene.remove(m); m.dispose(); }
       delete chunks[key];
     }
   }
@@ -340,11 +363,14 @@ document.addEventListener('keyup', e => {
 //  WEBSOCKET + MESSAGE DISPATCHER
 // ─────────────────────────────────────────────────────────────
 function connect() {
-  // Inside BrowserPod the portal hostname exposes both ports.
-    // Client is served on port 3000 (portal), server listens on port 4000.
-    const wsHost = window.location.hostname;
-    const wsUrl  = `wss://${wsHost}:4000`;
-    ws = new WebSocket(wsUrl);
+  // The game server listens on port 4000. Match the page's protocol: an https
+  // page (the BrowserPod portal) needs wss, a plain http page needs ws. Set
+  // WS_URL in client/config.local.js to point somewhere else entirely.
+  const wsHost   = window.location.hostname;
+  const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const wsUrl    = CFG.WS_URL || `${wsScheme}://${wsHost}:4000`;
+  console.log('[WS] connecting to', wsUrl);
+  ws = new WebSocket(wsUrl);
 
   ws.onopen = () => {
     console.log('[WS] Connected to server');
@@ -402,6 +428,16 @@ function connect() {
       return;
     }
 
+    // ── ChunkData (server terrain) ──────────────────────────────
+    if (msg.ChunkData) {
+      const cd = msg.ChunkData;
+      const [cx, cy, cz] = cd.chunk;
+      const key = `${cx},${cy},${cz}`;
+      const chunk = chunks[key] ?? (chunks[key] = new Chunk(cx, cy, cz));
+      chunk.applyData(cd.voxels);
+      return;
+    }
+
     // ── StateSync ───────────────────────────────────────────────
     if (msg.StateSync) {
       const sync = msg.StateSync;
@@ -448,7 +484,7 @@ function connect() {
             chunks[key] = new Chunk(cx, cy, cz);
           }
           const c = chunks[key];
-          for (const ch of changes) c.setVoxel(ch.x, ch.y, ch.z, ch.solid);
+          for (const ch of changes) c.setVoxel(ch.x, ch.y, ch.z, ch.solid ? 1 : 0);
           c.buildMesh();
         }
       }
@@ -701,10 +737,11 @@ document.addEventListener('mousedown', e => {
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
   let bestDst = Infinity, best = null, bestChunk = null;
   for (const key in chunks) {
-    if (!chunks[key].mesh) continue;
-    const hits = raycaster.intersectObject(chunks[key].mesh);
-    if (hits.length > 0 && hits[0].distance < 8 && hits[0].distance < bestDst) {
-      bestDst = hits[0].distance; best = hits[0]; bestChunk = chunks[key];
+    for (const mesh of chunks[key].meshes) {
+      const hits = raycaster.intersectObject(mesh);
+      if (hits.length > 0 && hits[0].distance < 8 && hits[0].distance < bestDst) {
+        bestDst = hits[0].distance; best = hits[0]; bestChunk = chunks[key];
+      }
     }
   }
   if (bestChunk && best) {
