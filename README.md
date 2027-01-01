@@ -8,7 +8,7 @@ Fatebinder 2066 is a 3D multiplayer roguelike game, built with:
 
  -  Backend: Rust for game logic, procedural generation, physics)
   - Frontend: Three.js for the 3d Rendering (and some vanilla js)
-  - Multiplayer: Browserpod node.js with Socket.io
+  - Multiplayer: Rust WebSocket server with an authoritative tick loop
  
 Players mine procedural Martian caves in first-person with VR support. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
 
@@ -25,7 +25,7 @@ Players mine procedural Martian caves in first-person with VR support. The cave 
 
 ### Frontend js
 - Three.js for 3d rendering, fp camera and raycasting
-- socket.io-client for realtime multiplayer sync
+- native WebSocket for realtime multiplayer sync
 - regular js
 
 ### Assets 
@@ -119,11 +119,17 @@ Every fate is narrated and appended to a chronicle, so a session reads as one
 story rather than a pile of unrelated events, and `summariseChronicle` gives the
 recap. The same answer always produces the same fate.
 
-To run the tests:
-
-```
-node --test fate/
-```
+The cave's spoken narration is written by a second, separate model: Llama 3.2 1B
+Instruct, quantised to q4f16 (about 1.1GB) and pinned to an exact commit on
+Hugging Face. It runs in a Web Worker on the player's own machine, starts
+loading only after they begin a game, and is cached by the browser after the
+first visit. It is asked for one short line at a time; the game keeps a few
+ready and takes one when a fate lands, so a telling never waits for a token.
+Every generated line is checked before it is shown: numbers, mechanics, names,
+markup, assistant talk and anything that breaks the cave's voice are thrown
+away, and the written voice speaks instead. If the download fails, the device
+runs out of memory, or the tab is a test run, the game plays exactly the same
+with the authored narration.
 
 A cloud weaver (BrowserPod + Gemini, in `browserpod/`) is still wired up in
 `client/main.js` but is off by default. Set `USE_CLOUD_WEAVER` in
@@ -167,6 +173,8 @@ window.FATEBINDER_CONFIG = { WS_URL: 'wss://your-server.example' };
 ```
 
 `wss://` is required when the page itself is served over https.
+`client/config.local.js` is not loaded automatically; to use it, add a script
+tag for it before `client/config.js` in `index.html`.
 
 Two free ways to get that address:
 
@@ -187,3 +195,26 @@ server's address.
 
 The page only reconnects while someone is playing, or on a first load that might
 be a cold start. An idle tab left open will not keep waking a sleeping server.
+
+## Tests
+
+The fate engine, narration, physics and local models have Node tests:
+
+```
+npm test
+```
+
+That runs `node --test fate/ client/physics.test.mjs` and needs no browser.
+
+The browser tests use Playwright against the real client and the Rust server:
+
+```
+npm install
+npx playwright install chromium
+npm run test:e2e
+```
+
+They start both servers if they are not already running, walk, jump, mine, take
+a fate, and check the narration card and the downed state. The `?e2e=` query the
+tests use disables the narrator download, so the suite never fetches 1GB of
+weights.

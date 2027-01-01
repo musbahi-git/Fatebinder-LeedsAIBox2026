@@ -241,35 +241,63 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             }
                         }
                     }
-                    ClientMessage::ResolvedMoralChoice { player_id, title, effect, next_question, player_answer } => {
+                    ClientMessage::ResolvedMoralChoice {
+                        player_id,
+                        title,
+                        effect,
+                        next_question,
+                        player_answer,
+                        source_id,
+                        source_name,
+                        source_question,
+                    } => {
+                        // player_id is the target. The answer that caused the
+                        // fate belongs to the source, who may be somebody else.
+                        let source = source_id.unwrap_or(player_id);
+                        let speaker = if source_name.trim().is_empty() {
+                            state_lock.players.get(&source)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "Another miner".to_string())
+                        } else {
+                            source_name
+                        };
                         info!(
                             ?player_id,
+                            ?source,
                             ?current_room,
                             ?title,
                             answer = ?player_answer,
                             ?next_question,
-                            "ResolvedMoralChoice received — applying effect and broadcasting FateResult"
+                            "ResolvedMoralChoice received — applying consequence"
                         );
 
                         // Apply named effect_type + amount from the AI response.
                         state_lock.apply_effect(player_id, &effect.effect_type, effect.effect_amount);
 
-                        // Also apply the structured FateEffect (hp_delta, ore_multiplier) for
-                        // backwards compatibility with the rest of the game logic.
+                        // Apply the structured body change, and remember what
+                        // actually landed after clamping so the telling cannot
+                        // promise more damage than the body took.
+                        let mut applied_hp_delta = effect.hp_delta;
                         if let Some(player) = state_lock.players.get_mut(&player_id) {
+                            let before = player.health as i32;
                             if effect.hp_delta < 0 {
                                 player.health = player.health.saturating_sub((-effect.hp_delta) as u32);
                             } else {
                                 player.health = (player.health + effect.hp_delta as u32).min(100);
                             }
+                            applied_hp_delta = player.health as i32 - before;
                             let new_ore = ((player.ore_count as f32) * effect.ore_multiplier).round().max(0.0) as u32;
                             player.ore_count = new_ore;
                         }
 
-                        // Record in moral history.
+                        // Record in moral history against the player who spoke.
                         state_lock.record_moral_choice(MoralChoice {
-                            player_id,
-                            question: "(AI resolved)".to_string(),
+                            player_id: source,
+                            question: if source_question.trim().is_empty() {
+                                "(AI resolved)".to_string()
+                            } else {
+                                source_question.clone()
+                            },
                             answer: player_answer.clone(),
                             effect: effect.world_note.clone(),
                             timestamp: GameState::now_ts(),
@@ -280,20 +308,9 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
 
                         state_lock.pending_fate_prompts.remove(&player_id);
 
-                        // Broadcast FateResult to all in the same room.
-                        let fate_result = ServerMessage::FateResult { effect: effect.world_note.clone() };
-                        if let Ok(reg_lock) = registry.try_read() {
-                            if let Some(room_players) = state_lock.rooms.get(&current_room) {
-                                for uuid in room_players {
-                                    if let Some(sender) = reg_lock.get(uuid) {
-                                        let _ = sender.send(fate_result.clone());
-                                    }
-                                }
-                            }
-                        }
-
                         // The consequence that lands on the target's own screen: a change
-                        // to how the cave feels, moves or looks for them.
+                        // to how the cave feels, moves or looks for them, carrying the
+                        // words and the name of whoever caused it.
                         if !effect.local_kind.is_empty() {
                             let strike = ServerMessage::FateStrike {
                                 target_id: player_id,
@@ -302,6 +319,14 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 magnitude: effect.local_magnitude,
                                 duration: effect.local_duration,
                                 label: effect.world_note.clone(),
+                                source_id: Some(source),
+                                source_name: speaker.clone(),
+                                source_answer: player_answer.clone(),
+                                source_question: source_question.clone(),
+                                hp_delta: applied_hp_delta,
+                                ore_multiplier: effect.ore_multiplier,
+                                tier: effect.local_tier,
+                                note: effect.local_note.clone(),
                             };
                             if let Ok(reg_lock) = registry.try_read() {
                                 if let Some(room_players) = state_lock.rooms.get(&current_room) {
@@ -314,14 +339,17 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             }
                         }
 
-                        // Also broadcast ResolvedFate with the full AI response for clients
-                        // that want to display title/next_question/suggested_choices.
+                        // Also broadcast ResolvedFate with the full resolution for
+                        // clients that track the chronicle and next question.
                         let resolved = ServerMessage::ResolvedFate {
                             player_id,
                             title: title.clone(),
                             effect: effect.clone(),
                             next_question: Some(next_question.clone()),
                             player_answer: player_answer.clone(),
+                            source_id: Some(source),
+                            source_name: speaker,
+                            source_question,
                         };
                         if let Ok(reg_lock) = registry.try_read() {
                             if let Some(room_players) = state_lock.rooms.get(&current_room) {

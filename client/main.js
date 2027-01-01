@@ -14,6 +14,14 @@ import {
   createProgress, currentDeed, gearFrom, noteEvent, progressLabel,
   progressTowards, rewardNames,
 } from '../fate/deeds.js';
+import {
+  createBodyState, stepBody, applyImpulse, speedOf,
+} from './physics.js';
+import { readAnswer } from '../fate/reading.js';
+import {
+  narrate, witnessNarration, hiddenNarration, shouldTellSource,
+} from '../fate/voice.js';
+import { warmNarrator, takeCaveLine, narratorStatus } from '../fate/narrator.js';
 
 // ─────────────────────────────────────────────────────────────
 //  CONFIG — read from window.FATEBINDER_CONFIG (client/config.local.js)
@@ -241,6 +249,10 @@ const instructions = document.getElementById('instructions');
 instructions.addEventListener('click', () => {
   if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
   controls.lock();
+  // The cave's voice writes itself in the background from here. The game is
+  // already playable; narration falls back to the written voice until a line
+  // is ready, and keeps falling back if the download never finishes.
+  warmNarrator();
 });
 controls.addEventListener('lock',   () => {
   instructions.style.display = 'none';
@@ -368,17 +380,23 @@ function updateWorld() {
 //  INPUT
 // ─────────────────────────────────────────────────────────────
 let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
-const velocity = new THREE.Vector3();
-const direction = new THREE.Vector3();
+let jumpQueued = false, jumpHeld = false, sprintHeld = false, crouchHeld = false;
 let prevTime = performance.now();
 
 document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && controls.isLocked) e.preventDefault();
   switch (e.code) {
     case 'ArrowUp':    case 'KeyW': moveForward  = true; break;
     case 'ArrowLeft':  case 'KeyA': moveLeft     = true; break;
     case 'ArrowDown':  case 'KeyS': moveBackward = true; break;
     case 'ArrowRight': case 'KeyD': moveRight    = true; break;
-    case 'Space': if (controls.isLocked && onGround) { velocity.y = 7.0 * fateMods.jump; onGround = false; } break;
+    case 'ShiftLeft':  case 'ShiftRight': sprintHeld = true; break;
+    case 'KeyC':       crouchHeld = true; break;
+    case 'Space':
+      if (controls.isLocked && !e.repeat) jumpQueued = true;
+      jumpHeld = true;
+      break;
+    default: break;
   }
 });
 document.addEventListener('keyup', e => {
@@ -387,6 +405,10 @@ document.addEventListener('keyup', e => {
     case 'ArrowLeft':  case 'KeyA': moveLeft     = false; break;
     case 'ArrowDown':  case 'KeyS': moveBackward = false; break;
     case 'ArrowRight': case 'KeyD': moveRight    = false; break;
+    case 'ShiftLeft':  case 'ShiftRight': sprintHeld = false; break;
+    case 'KeyC':       crouchHeld = false; break;
+    case 'Space':      jumpHeld = false; break;
+    default: break;
   }
 });
 
@@ -439,10 +461,10 @@ function connect() {
     if (msg.FateStrike) {
       const strike = msg.FateStrike;
       if (strike.target_id === myId) {
-        applyFateStrike(strike);
+        handleFateStrike(strike);
       } else {
         const who = otherPlayers[strike.target_id]?.name || 'another miner';
-        showEchoNotification(`${who} takes the consequence: ${strike.label}`);
+        showEchoNotification(`${who} takes what the cave made.`);
       }
       return;
     }
@@ -451,8 +473,6 @@ function connect() {
     if (msg.FateResult) {
       const { effect } = msg.FateResult;
       console.log('[FATE RESULT] Server says:', effect);
-      hudLog('Fate: ' + effect);
-      showEchoNotification('Fate: ' + effect);
       return;
     }
 
@@ -460,40 +480,29 @@ function connect() {
     if (msg.ResolvedFate) {
       const rf = msg.ResolvedFate;
       console.log('[RESOLVED FATE]', rf);
-      if (rf.player_id === myId && rf.effect) {
-        const hpEl = document.getElementById('hud-hp');
-        if (hpEl) {
-          const cur = parseInt(hpEl.innerText.replace(/[^0-9-]/g, ''), 10) || 100;
-          hpEl.innerText = `HP: ${Math.max(0, Math.min(100, cur + rf.effect.hp_delta))}`;
-        }
-        const oreEl = document.getElementById('hud-ore');
-        if (oreEl) {
-          const cur = parseInt(oreEl.innerText.replace(/[^0-9-]/g, ''), 10) || 0;
-          const nextOre = Math.max(0, Math.round(cur * rf.effect.ore_multiplier));
-          oreEl.innerText = `Ore: ${nextOre}`;
-          oreCount = nextOre;
-          recordDeedEvent({ type: 'ore', value: oreCount });
-        }
+      // The consequence itself arrives as a FateStrike, which carries the
+      // exact body change and the words that caused it. This message is for
+      // the chronicle and for remembering what other players said.
+      if (rf.player_id !== myId) {
+        moralHistory.push({
+          question:  rf.next_question || sourceQuestion(rf),
+          answer:    rf.player_answer,
+          title:     rf.title,
+          world_note: rf.effect?.world_note ?? '',
+          timestamp:  Date.now(),
+        });
       }
-      moralHistory.push({
-        question:  rf.next_question || '(AI next)',
-        answer:    rf.player_answer,
-        title:     rf.title,
-        world_note: rf.effect?.world_note ?? '',
-        timestamp:  Date.now(),
-      });
-      // Remember a teammate's words. The cave sometimes grows the next fate
-      // out of them rather than out of whoever just spoke.
-      if (rf.player_id !== myId && rf.player_answer) {
-        otherVoices[rf.player_id] = {
-          id:      rf.player_id,
-          name:    otherPlayers[rf.player_id]?.name || rf.player_name || 'Another miner',
-          answer:  rf.player_answer,
-          question: rf.next_question || '',
-          at:      Date.now(),
+      // Remember a teammate's words, keyed by the player who actually spoke.
+      const sourceId = rf.source_id ?? rf.player_id;
+      if (sourceId !== myId && rf.player_answer) {
+        otherVoices[sourceId] = {
+          id:       sourceId,
+          name:     rf.source_name || otherPlayers[sourceId]?.name || 'Another miner',
+          answer:   rf.player_answer,
+          question: sourceQuestion(rf),
+          at:       Date.now(),
         };
       }
-      showEchoNotification(`Fate: ${rf.title} — ${rf.effect?.world_note ?? ''}`);
       return;
     }
 
@@ -569,7 +578,7 @@ function connect() {
     if (msg.Welcome) {
       myId = msg.Welcome.id;
       console.log('[WS] Welcome, my id:', myId);
-      velocity.set(0, 0, 0);
+      body = createBodyState();
       spawned = false;
       return;
     }
@@ -661,6 +670,138 @@ function showEchoNotification(text) {
 function hudLog(text) {
   const el = document.getElementById('hud-msg');
   if (el) el.innerText = text;
+}
+
+function sourceQuestion(msg) {
+  return msg?.source_question || msg?.next_question || '(AI next)';
+}
+
+function clampHealth(value) {
+  return Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+}
+
+function setHealth(value) {
+  health = clampHealth(value);
+  const hpEl = document.getElementById('hud-hp');
+  if (hpEl) hpEl.innerText = `HP: ${health}`;
+  if (health <= 0) downedUntil = performance.now() + 4600;
+  else downedUntil = 0;
+  updateCondition();
+}
+
+function updateCondition() {
+  const bleed = document.getElementById('bleed-overlay');
+  if (bleed) {
+    const hurt = health < 55 ? (55 - health) / 55 : 0;
+    bleed.style.opacity = String(Math.min(0.72, hurt * 0.85));
+  }
+  document.body.classList.toggle('downed', health <= 0);
+}
+
+function queueCaveVoice(text) {
+  const clean = String(text ?? '').trim();
+  if (!clean) return;
+  caveVoiceQueue.push(clean);
+  pumpCaveVoice();
+}
+
+function pumpCaveVoice() {
+  if (caveVoiceBusy || caveVoiceQueue.length === 0) return;
+  const card = document.getElementById('cave-voice');
+  const textEl = card?.querySelector('.cave-voice-text');
+  if (!card || !textEl) return;
+  caveVoiceBusy = true;
+  const text = caveVoiceQueue.shift();
+  textEl.textContent = text;
+  card.classList.add('show');
+  clearTimeout(caveVoiceTimer);
+  const dwell = Math.min(15000, 5600 + text.length * 28);
+  caveVoiceTimer = setTimeout(() => {
+    card.classList.remove('show');
+    caveVoiceBusy = false;
+    if (caveVoiceQueue.length) setTimeout(pumpCaveVoice, 420);
+  }, dwell);
+}
+
+function strikeEffect(strike) {
+  return {
+    id: `${strike.kind}:${strike.pole}:${strike.tier}:${strike.magnitude}`,
+    family: strike.kind,
+    pole: strike.pole,
+    tier: Number(strike.tier) || 3,
+    magnitude: Number(strike.magnitude) || 0,
+    duration: Number(strike.duration) || 20,
+    note: strike.note || '',
+  };
+}
+
+// A consequence landing on this screen. The client already knows the exact
+// body change the server applied, so the cave's telling and the game agree.
+function handleFateStrike(strike) {
+  applyFateStrike(strike);
+
+  const hpDelta = Number(strike.hp_delta) || 0;
+  const oreMultiplier = Number.isFinite(Number(strike.ore_multiplier))
+    ? Number(strike.ore_multiplier) : 1;
+  let healthAfter = health;
+  if (hpDelta) {
+    healthAfter = clampHealth(health + hpDelta);
+    setHealth(healthAfter);
+  }
+
+  const sourceId = strike.source_id ?? strike.target_id;
+  const fromOther = Boolean(sourceId && sourceId !== strike.target_id);
+  const sourceAnswer = strike.source_answer || '';
+  const effect = strikeEffect(strike);
+  const seed = `${sourceId}|${sourceAnswer}|${strike.target_id}|${strike.kind}|${strike.pole}|${strike.tier}|${strike.magnitude}`;
+
+  // A line the cave wrote for itself, if one is ready. Empty otherwise, in
+  // which case the authored opening speaks instead.
+  const caveOpening = takeCaveLine();
+
+  let telling = '';
+  if (fromOther && shouldTellSource(seed)) {
+    telling = witnessNarration({
+      sourceName: strike.source_name || otherPlayers[sourceId]?.name || 'Another miner',
+      sourceAnswer,
+      effect,
+      hpDelta,
+      oreMultiplier,
+      healthAfter,
+      seed,
+      opening: caveOpening,
+    });
+  } else if (fromOther) {
+    telling = hiddenNarration({ effect, hpDelta, oreMultiplier, healthAfter, seed, opening: caveOpening });
+  } else {
+    telling = narrate({
+      answer: sourceAnswer,
+      effect,
+      reading: readAnswer(sourceAnswer),
+      hpDelta,
+      oreMultiplier,
+      seed,
+      opening: caveOpening,
+    });
+  }
+  queueCaveVoice(telling);
+
+  // A wound is physical: the view kicks and the body is shoved back.
+  if (hpDelta < 0) {
+    const harm = Math.abs(hpDelta);
+    viewShake = Math.max(viewShake, Math.min(1, 0.25 + harm / 24));
+    camera.getWorldDirection(forwardVec);
+    forwardVec.y = 0;
+    if (forwardVec.lengthSq() > 0) forwardVec.normalize();
+    const push = Math.min(7, 1.1 + harm * 0.12);
+    body = applyImpulse(
+      body,
+      -forwardVec.x * push,
+      Math.min(4.8, 1.1 + harm * 0.06),
+      -forwardVec.z * push,
+    );
+    camera.position.set(body.x, body.y, body.z);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -856,6 +997,8 @@ async function submitFateQuestion(question, answer) {
     local_pole:        result.effect.local_pole ?? '',
     local_magnitude:   result.effect.local_magnitude ?? 0,
     local_duration:    result.effect.local_duration ?? 0,
+    local_tier:        result.effect.local_tier ?? result.meta?.tier ?? 3,
+    local_note:        result.effect.local_note ?? result.effect.world_note ?? '',
   };
 
   console.log('[FATE] Sending ResolvedMoralChoice:', { player_id: targetId, title: result.title, effect: fateEffect });
@@ -863,18 +1006,25 @@ async function submitFateQuestion(question, answer) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
       ResolvedMoralChoice: {
-        player_id:     targetId,
-        title:         result.title,
-        effect:        fateEffect,
-        next_question: result.next_question,
-        player_answer: answer,
+        player_id:       targetId,
+        title:           result.title,
+        effect:          fateEffect,
+        next_question:   result.next_question,
+        player_answer:   answer,
+        source_id:       myId,
+        source_name:     myName,
+        source_question: question,
       },
     }));
     recordDeedEvent({ type: 'answer' });
   }
 
   hudLog(`${result.title} — ${result.target.name ?? 'you'}`);
-  showEchoNotification(`${result.title}: ${result.narrative}`);
+  // When the fate turns on the speaker, wait for the cave's own telling from
+  // the server so the same consequence is not announced twice.
+  if (targetId !== myId) {
+    showEchoNotification(`${result.title}: ${result.narrative}`);
+  }
   console.log('[FATE CHRONICLE]', summariseChronicle(fateChronicle));
 }
 
@@ -967,10 +1117,21 @@ const forwardVec    = new THREE.Vector3();
 const rightVec      = new THREE.Vector3();
 const PLAYER_RADIUS = 0.35;
 const EYE_HEIGHT    = 1.6;
-const GRAVITY       = 19.6;
-let onGround        = false;
 let spawned         = false;
 let aimClock        = 0;
+let body            = createBodyState();
+let viewBob         = 0;
+let viewBobX        = 0;
+let viewBobY        = 0;
+let viewLean        = 0;
+let landingDip      = 0;
+let viewShake       = 0;
+let caveVoiceTimer  = null;
+let caveVoiceQueue  = [];
+let caveVoiceBusy   = false;
+let health          = 100;
+let downedUntil     = 0;
+let downedTilt      = 0;
 
 const crosshairEl = document.getElementById('crosshair');
 
@@ -1223,8 +1384,7 @@ function applyFateStrike(strike) {
     label: strike.label || '',
   });
   recomputeFates();
-  hudLog(`The cave answers: ${strike.label || strike.kind}`);
-  showEchoNotification(strike.label || 'The cave answers.');
+  hudLog('The cave answers.');
 }
 
 function tickFates(now) {
@@ -1257,6 +1417,16 @@ function renderFateVisuals(now) {
   }
   if (fateMods.swayRoll > 0) transform += `rotate(${Math.sin(t * 1.1) * fateMods.swayRoll}deg) `;
   if (fateMods.swayPitch > 0) transform += `translateY(${Math.sin(t * 1.4) * fateMods.swayPitch * 2}px) `;
+  if (downedTilt > 0.01) {
+    transform += `rotate(${(downedTilt * 7).toFixed(2)}deg) translateY(${(downedTilt * 42).toFixed(1)}px) `;
+  }
+  if (Math.abs(viewLean) > 0.01) transform += `rotate(${viewLean.toFixed(2)}deg) `;
+  if (Math.abs(viewBobX) + Math.abs(viewBobY) > 0.05) {
+    transform += `translate(${viewBobX.toFixed(2)}px, ${(viewBobY + landingDip * 140).toFixed(2)}px) `;
+  }
+  if (viewShake > 0.01) {
+    transform += `translate(${(Math.sin(t * 73) * viewShake * 9).toFixed(2)}px, ${(Math.cos(t * 61) * viewShake * 7).toFixed(2)}px) `;
+  }
   if (fateMods.mirror === 'flip') transform += 'scaleX(-1) ';
   if (fateMods.mirror === 'roll') transform += 'rotate(180deg) ';
   if (fateMods.glitch > 0 && Math.sin(t * 23) > 0.965) {
@@ -1292,91 +1462,91 @@ function animate() {
 
   updateWorld();
   tickFates(now);
+  if (health <= 0 && downedUntil && now >= downedUntil) {
+    setHealth(30);
+    queueCaveVoice('The cave lets you up. It expects you to keep going.');
+  }
+  downedTilt += ((health <= 0 ? 1 : 0) - downedTilt) * Math.min(1, delta * 4.5);
   renderFateVisuals(now);
 
   if (!spawned) {
     // Wait for the voxels, then take the nearest patch of open floor.
     const spot = findSpawn();
     if (spot) {
-      camera.position.set(spot[0], spot[1], spot[2]);
+      body = createBodyState({ x: spot[0], y: spot[1], z: spot[2], onGround: true });
+      camera.position.set(body.x, body.y, body.z);
       if (spawnY === null) spawnY = spot[1];
       faceOpenSpace(spot[0], spot[1], spot[2]);
-      velocity.set(0, 0, 0);
+      viewBob = viewBobX = viewBobY = viewLean = landingDip = 0;
       spawned = true;
-      onGround = true;
     }
   }
 
   if (controls.isLocked && spawned) {
-    if (bodyHits(camera.position.x, camera.position.y, camera.position.z)) {
+    if (bodyHits(body.x, body.y, body.z)) {
       // Caught inside rock (bad spawn, or terrain arrived late): step out.
-      camera.position.y = liftOut(camera.position.x, camera.position.y, camera.position.z);
-      velocity.set(0, 0, 0);
+      body.y = liftOut(body.x, body.y, body.z);
+      body.vx = body.vy = body.vz = 0;
     } else {
-      // Exponential damping, so slow frames cannot make the solver overshoot.
-      const damp = Math.exp(-10.0 * delta);
-      velocity.x *= damp;
-      velocity.z *= damp;
-      direction.z = Number(moveForward) - Number(moveBackward);
-      direction.x = Number(moveRight) - Number(moveLeft);
-      direction.normalize();
-      const speed = 50.0 * fateMods.speed;
-      if (moveForward || moveBackward) velocity.z -= direction.z * speed * delta;
-      if (moveLeft   || moveRight)    velocity.x -= direction.x * speed * delta;
-      const planar = Math.hypot(velocity.x, velocity.z);
-      const planarCap = 6 * fateMods.speed;
-      if (planar > planarCap) {
-        velocity.x *= planarCap / planar;
-        velocity.z *= planarCap / planar;
-      }
-
-      // One axis at a time, so a wall stops you instead of swallowing you.
+      // Movement is a body with weight, not a camera with a cursor: it
+      // accelerates, keeps momentum through a jump, slides along walls and
+      // steps off ledges with a short grace period to jump back.
+      const incapacitated = health <= 0;
+      const fwd = incapacitated ? 0 : Number(moveForward) - Number(moveBackward);
+      const strafe = incapacitated ? 0 : Number(moveRight) - Number(moveLeft);
       camera.getWorldDirection(forwardVec);
       forwardVec.y = 0;
       forwardVec.normalize();
       rightVec.crossVectors(forwardVec, UP).normalize();
+      let wishX = forwardVec.x * fwd + rightVec.x * strafe;
+      let wishZ = forwardVec.z * fwd + rightVec.z * strafe;
+      if (fateMods.invertStride) { wishX = -wishX; wishZ = -wishZ; }
 
-      let dx = rightVec.x * -velocity.x * delta + forwardVec.x * -velocity.z * delta;
-      let dz = rightVec.z * -velocity.x * delta + forwardVec.z * -velocity.z * delta;
-      if (fateMods.invertStride) { dx = -dx; dz = -dz; }
+      const step = stepBody(body, {
+        wishX, wishZ,
+        jump: incapacitated ? false : jumpQueued,
+        jumpHeld,
+        sprint: sprintHeld && !incapacitated,
+        crouch: crouchHeld || incapacitated,
+      }, delta, { bodyHits, loadedAt: chunkLoadedAt }, {
+        speed: fateMods.speed,
+        jump: fateMods.jump,
+        gravity: fateMods.gravity,
+      });
+      body = step.state;
+      jumpQueued = false;
+      camera.position.set(body.x, body.y, body.z);
 
-      const nextX = camera.position.x + dx;
-      if (bodyHits(nextX, camera.position.y, camera.position.z)) velocity.x = 0;
-      else camera.position.x = nextX;
-
-      const nextZ = camera.position.z + dz;
-      if (bodyHits(camera.position.x, camera.position.y, nextZ)) velocity.z = 0;
-      else camera.position.z = nextZ;
-
-      // Gravity, then settle onto whatever is underfoot. Hold still while the
-      // ground below has not arrived, so nobody drops through unloaded space.
-      if (chunkLoadedAt(camera.position.x, camera.position.y - 3, camera.position.z)) {
-        velocity.y = Math.max(velocity.y - GRAVITY * fateMods.gravity * delta, -40);
-        onGround = false;
-        // Small steps, so a slow frame cannot skip straight through the floor.
-        let remaining = velocity.y * delta;
-        let guard = 0;
-        while (Math.abs(remaining) > 0.0001 && guard++ < 240) {
-          const dir = Math.sign(remaining);
-          const stepY = Math.abs(remaining) > 0.3 ? dir * 0.3 : remaining;
-          const testY = camera.position.y + stepY;
-          if (bodyHits(camera.position.x, testY, camera.position.z)) {
-            let gap = 0;
-            while (gap < Math.abs(stepY) && !bodyHits(camera.position.x, camera.position.y + dir * (gap + 0.02), camera.position.z)) gap += 0.02;
-            camera.position.y += dir * gap;
-            onGround = dir < 0;
-            velocity.y = 0;
-            break;
-          }
-          camera.position.y = testY;
-          remaining -= stepY;
-        }
+      // Landing has weight on the screen as well as in the solver.
+      if (step.events.landed) {
+        landingDip = Math.min(0.16, step.events.fallSpeed * 0.009);
+        viewShake = Math.max(viewShake, Math.min(0.5, step.events.fallSpeed * 0.018));
       }
 
       // Through a hole in the world: put the player back on solid ground.
-      if (camera.position.y < -70) spawned = false;
+      if (body.y < -70) spawned = false;
     }
+  } else {
+    jumpQueued = false;
   }
+
+  // Head bob follows the ground you are actually covering, and the camera
+  // leans into a strafe. Both are small on purpose: you should feel them
+  // before you notice them.
+  const planar = speedOf(body);
+  const bobStrength = Math.min(1, planar / 6) * (body.onGround ? 1 : 0.25);
+  viewBob += delta * (2.6 + planar * 0.85);
+  if (bobStrength > 0.01) {
+    viewBobX = Math.cos(viewBob) * 1.35 * bobStrength;
+    viewBobY = Math.sin(viewBob * 2) * 1.8 * bobStrength;
+  } else {
+    viewBobX *= Math.exp(-9 * delta);
+    viewBobY *= Math.exp(-9 * delta);
+  }
+  const wantedLean = -((Number(moveRight) - Number(moveLeft)) || 0) * Math.min(1, planar / 6) * 1.35;
+  viewLean += (wantedLean - viewLean) * Math.min(1, delta * 9);
+  landingDip *= Math.exp(-9 * delta);
+  viewShake *= Math.exp(-7 * delta);
 
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
@@ -1429,5 +1599,62 @@ window.addEventListener('resize', () => {
 
 refreshDeedPanel();
 applyGear();
+
+// A small read-only window into the running game, used by the browser tests
+// and useful when diagnosing a live session from the console.
+window.__fatebinder = {
+  snapshot: () => ({
+    id: myId,
+    health,
+    ore: oreCount,
+    body: {
+      x: body.x, y: body.y, z: body.z,
+      vx: body.vx, vy: body.vy, vz: body.vz,
+      onGround: body.onGround,
+    },
+    activeFates: activeFates.size,
+    aim: {
+      yaw: camera.rotation.y,
+      pitch: camera.rotation.x,
+      canMine: controls.isLocked && !dilemmaActive && voxelInReach(),
+    },
+    deed: currentDeed(deedProgress)?.id ?? null,
+    deedCounters: { ...deedProgress.counters },
+    gear: rewardNames(deedProgress),
+    downed: health <= 0,
+    downedClass: document.body.classList.contains('downed'),
+    narrator: narratorStatus(),
+  }),
+  injectStrike: (strike) => handleFateStrike(strike),
+  speak: (text) => queueCaveVoice(text),
+  // Turn the view towards the nearest solid block. Used by the browser test
+  // so mining can be exercised through the real click path without depending
+  // on where a random cave spawn happens to look.
+  aimAtSolid: () => {
+    const origin = camera.position.clone();
+    const dir = new THREE.Vector3();
+    for (const pitch of [0, -0.35, 0.35, -0.7, 0.7]) {
+      for (let step = 0; step < 24; step += 1) {
+        const yaw = (step / 24) * Math.PI * 2;
+        dir.set(
+          Math.sin(yaw) * Math.cos(pitch),
+          Math.sin(pitch),
+          -Math.cos(yaw) * Math.cos(pitch),
+        ).normalize();
+        for (let d = 0.6; d <= 8 * fateMods.reach; d += 0.25) {
+          const bx = Math.round(origin.x + dir.x * d);
+          const by = Math.round(origin.y + dir.y * d);
+          const bz = Math.round(origin.z + dir.z * d);
+          if (solidAt(bx, by, bz)) {
+            camera.lookAt(origin.x + dir.x * d, origin.y + dir.y * d, origin.z + dir.z * d);
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  },
+};
+
 console.log('3D Multiplayer Ready  (BrowserPod + Gemini instrumented)');
 animate();

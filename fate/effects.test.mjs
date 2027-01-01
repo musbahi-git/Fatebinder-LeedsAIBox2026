@@ -88,3 +88,25 @@ test('effects that touch the body move in the right direction', () => {
   assert.ok(swift.every((e) => e.magnitude > 1));
   assert.ok(leaden.every((e) => e.magnitude < 1 && e.magnitude >= 0.5));
 });
+
+test('at least 300 fates change the game in mechanically distinct ways', () => {
+  // Two fates are mechanically the same only if they touch the same family,
+  // turn it the same way, by the same amount, for the same length of time.
+  const signatures = new Set(EFFECTS.map((e) =>
+    `${e.family}|${e.pole}|${e.magnitude}|${e.duration}`));
+  assert.ok(signatures.size >= 300,
+    `expected at least 300 distinct mechanical signatures, saw ${signatures.size}`);
+});
+
+test('every family is one the game knows how to apply', () => {
+  const known = new Set([
+    'stride', 'spring', 'weight', 'reach', 'lamp', 'gloom', 'tremor', 'sway',
+    'invert', 'blur', 'fov', 'sense', 'ember', 'brine', 'moss', 'violet',
+    'vignette', 'pulse', 'static', 'mirror', 'whisper', 'glitch', 'vitality',
+    'fortune', 'lucid',
+  ]);
+  assert.equal(FAMILIES.length, known.size);
+  for (const family of FAMILIES) {
+    assert.ok(known.has(family.id), `${family.id} has no handler in the game`);
+  }
+});

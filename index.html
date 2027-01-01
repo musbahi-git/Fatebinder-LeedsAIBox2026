@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <link rel="icon" href="data:,">
     <title>Fatebinder 2066 - Prototype</title>
     <style>
         body { margin: 0; overflow: hidden; background: #000; font-family: 'Orbitron', monospace, sans-serif; color: white; }
@@ -94,6 +95,48 @@
         }
         .fate-btn:hover { background: #ff9933; transform: scale(1.05); }
         
+        /* The cave speaking a consequence directly to this player */
+        #cave-voice {
+            position: absolute; left: 50%; bottom: 17%; z-index: 60;
+            width: 720px; max-width: 88vw; padding: 22px 28px 20px;
+            background: linear-gradient(180deg, rgba(36, 0, 0, 0.94), rgba(16, 0, 0, 0.97));
+            border-left: 3px solid #ff6600;
+            border-radius: 3px;
+            box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+            pointer-events: none;
+            opacity: 0; transform: translate(-50%, 18px);
+            transition: opacity 0.55s ease, transform 0.55s ease;
+            text-shadow: 1px 1px 0 #000;
+        }
+        #cave-voice.show { opacity: 1; transform: translate(-50%, 0); }
+        .cave-voice-eyebrow {
+            font-size: 10px; letter-spacing: 4px; text-transform: uppercase;
+            color: #ff8a3d; margin-bottom: 10px;
+        }
+        .cave-voice-text { font-size: 15px; line-height: 1.75; color: #ffd9a8; }
+
+        /* Hurt and downed states, driven by the health the server applied */
+        #bleed-overlay {
+            position: fixed; inset: 0; z-index: 7; pointer-events: none;
+            background:
+                radial-gradient(ellipse at center, rgba(80, 0, 0, 0) 38%, rgba(120, 0, 0, 0.82) 100%),
+                linear-gradient(180deg, rgba(90, 0, 0, 0.18), rgba(0, 0, 0, 0.08));
+            opacity: 0; transition: opacity 0.45s ease;
+        }
+        #downed-overlay {
+            position: fixed; inset: 0; z-index: 46; pointer-events: none;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: radial-gradient(ellipse at center, rgba(70, 0, 0, 0.25), rgba(0, 0, 0, 0.88));
+            opacity: 0; transition: opacity 0.5s ease;
+            text-align: center; text-shadow: 1px 1px 0 #000;
+        }
+        body.downed #downed-overlay { opacity: 1; }
+        .downed-title {
+            font-size: 28px; letter-spacing: 7px; text-transform: uppercase;
+            color: #ff5a36; margin-bottom: 12px;
+        }
+        .downed-line { font-size: 14px; letter-spacing: 1px; color: #d8a184; }
+
         /* Echo Event Notification */
         #echoNotif {
             position: absolute; bottom: 20px; left: 20px; z-index: 8;
@@ -152,17 +195,29 @@
         <div class="deed-toast-reward"></div>
     </div>
 
+    <div id="cave-voice">
+        <div class="cave-voice-eyebrow">The cave says</div>
+        <div class="cave-voice-text"></div>
+    </div>
+
+    <div id="bleed-overlay"></div>
+    <div id="downed-overlay">
+        <div class="downed-title">You are on the floor</div>
+        <div class="downed-line">The cave waits. It is not patient.</div>
+    </div>
+
     <div id="echoNotif"></div>
 
     <div id="instructions">
         <h1 style="color:#ff6600">FATEBINDER</h1>
         <p>Click to Play</p>
-        <p>WASD to Move | Space to Jump | Mouse to Look | Left Click to Mine</p>
+        <p>WASD to Move | Space to Jump | Shift to Sprint | C to Crouch | Mouse to Look | Left Click to Mine</p>
     </div>
 
-    <!-- Deployment config, then a local override for keys: NEVER commit that file -->
+    <!-- Deployment config. To use an optional local override for keys, add
+         client/config.local.js as a script before this one; it is deliberately
+         not linked here because most deployments do not have that file. -->
     <script src="./client/config.js"></script>
-    <script src="./client/config.local.js"></script>
     <script type="module" src="./client/main.js"></script>
 </body>
 </html>

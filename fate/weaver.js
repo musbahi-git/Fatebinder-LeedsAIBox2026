@@ -17,6 +17,13 @@ import {
   effectsFor,
   durationWord,
 } from './effects.js';
+import {
+  readAnswer,
+  tierForReading,
+  durationForReading,
+  targetBiasForReading,
+} from './reading.js';
+import { narrate, quoteAnswer } from './voice.js';
 
 const MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
@@ -88,7 +95,8 @@ function cosine(a, b) {
 }
 
 function familyText(f) {
-  return `${f.name}. ${f.tags}. The cave answers a choice about ${f.name.toLowerCase()}.`;
+  const poles = f.poles.map((p) => `${p.label}: ${p.keywords}`).join('. ');
+  return `${f.name}. ${f.tags}. ${poles}. The cave answers a choice about ${f.name.toLowerCase()}.`;
 }
 
 function poleText(p) {
@@ -137,7 +145,10 @@ function scoreKeywords(text, keywords) {
 
 function keywordScores(text) {
   const scores = new Map();
-  for (const f of FAMILIES) scores.set(f.id, scoreKeywords(text, f.tags));
+  for (const f of FAMILIES) {
+    const poleScore = f.poles.reduce((sum, p) => sum + scoreKeywords(text, p.keywords), 0);
+    scores.set(f.id, scoreKeywords(text, f.tags) + poleScore * 0.4);
+  }
   return scores;
 }
 
@@ -221,30 +232,52 @@ function bestPoleByVectors(family, answerVector, poleMap, text) {
   return best || bestPoleByKeywords(family, text);
 }
 
-function pickEffect(family, pole, text, seed, chronicleLength = 0) {
+// The shape of the telling decides how hard the fate lands and how long it
+// holds. Force picks the tier; weight picks the duration. The old hash pick is
+// kept only as a fallback for a malformed catalogue.
+function pickEffect(family, pole, text, seed, reading, chronicleLength = 0) {
   const pool = effectsFor(family.id).filter((e) => e.pole === pole.id);
   if (!pool.length) return null;
+  const tier = tierForReading(reading);
+  const duration = durationForReading(reading);
+  const exact = pool.find((e) => e.tier === tier && e.duration === duration);
+  if (exact) return exact;
+  const nearest = pool.slice().sort((a, b) => {
+    const da = Math.abs(a.tier - tier) + (a.duration === duration ? 0 : 0.5);
+    const db = Math.abs(b.tier - tier) + (b.duration === duration ? 0 : 0.5);
+    return da - db;
+  })[0];
+  if (nearest) return nearest;
   const h = hashString(`${text}|${seed}|${chronicleLength}`);
   return pool[h % pool.length];
 }
 
-function chooseTarget(party, actor) {
+function chooseTarget(party, actor, bias = 'weakest') {
   const actorId = actor && actor.id;
   const others = (party || []).filter((p) => p && p.id !== actorId && (p.health ?? 100) > 0);
   if (others.length) {
-    // Prefer whoever is closest to the end of their rope: fate likes a mark.
-    return others.slice().sort((a, b) => (a.health ?? 100) - (b.health ?? 100))[0];
+    const byHealth = others.slice().sort((a, b) => (a.health ?? 100) - (b.health ?? 100));
+    const byOre = others.slice().sort((a, b) => (b.ore ?? 0) - (a.ore ?? 0));
+    if (bias === 'richest') return byOre[0];
+    if (bias === 'strongest') return byHealth[byHealth.length - 1];
+    // The default: whoever is closest to the end of their rope. Fate likes a
+    // mark, and a cruel answer should find the weakest one in the room.
+    return byHealth[0];
   }
   const self = (party || []).find((p) => p && p.id === actorId);
   return self || { id: actorId, name: (actor && actor.name) || 'you' };
 }
 
-function chooseQuestion(family, answer, chronicleLength = 0) {
+function chooseQuestion(family, answer, reading, chronicleLength = 0) {
   const list = family.questions || [];
   if (!list.length) {
     return { q: 'The cave waits. What do you do next?', choices: ['Go deeper', 'Turn back', 'Stay still'] };
   }
-  const h = hashString(`${answer}|q|${chronicleLength}`);
+  // The next question follows the shape of the answer as well as its topic:
+  // a guarded answer gets a different door than a blunt one.
+  const h = hashString(
+    `${answer}|q|${chronicleLength}|${reading?.nerve ?? ''}|${reading?.stance ?? ''}|${reading?.register ?? ''}`,
+  );
   return list[h % list.length];
 }
 
@@ -292,9 +325,13 @@ export async function weaveFateWithModel({
   const basisQuestion = basis ? (basis.question || '') : question;
   const basisName = basis ? (basis.name || 'Another miner') : null;
 
-  // The substantive answer carries the weight; the question is context.
-  // Repeating it gives it two thirds of the pooled meaning.
-  const text = `${basisAnswer} ${basisAnswer} ${basisQuestion}`.trim();
+  // The answer decides the fate. The question is only context, and only when
+  // the answer is too short to stand on its own: a loaded question should not
+  // pick the consequence for the player.
+  const answerWords = String(basisAnswer || '').trim().split(/\s+/).filter(Boolean).length;
+  const text = answerWords < 3
+    ? `${basisAnswer} ${basisQuestion}`.trim()
+    : String(basisAnswer).trim();
   let family = null;
   let pole = null;
   let source = 'keywords';
@@ -320,13 +357,16 @@ export async function weaveFateWithModel({
     pole = bestPoleByKeywords(family, text);
   }
 
-  const effect = pickEffect(family, pole, text, seed, chronicle.length);
+  // How the answer was said, not just what it was about. Force chooses the
+  // tier, weight chooses how long the fate holds, and the shape of the answer
+  // decides whose turn it is to carry it.
+  const reading = readAnswer(basisAnswer);
+  const effect = pickEffect(family, pole, text, seed, reading, chronicle.length);
   const tier = TIERS[effect.tier - 1];
   const target = basis
     ? (party.find((p) => p && p.id === basis.id) || { id: basis.id, name: basisName })
-    : chooseTarget(party, actor);
-  const next = chooseQuestion(family, answer, chronicle.length);
-  const narrative = buildNarrative(basisAnswer, effect, tier, basisName);
+    : chooseTarget(party, actor, targetBiasForReading(reading));
+  const next = chooseQuestion(family, answer, reading, chronicle.length);
 
   let hpDelta = 0;
   let effectType = 'world_event';
@@ -338,7 +378,35 @@ export async function weaveFateWithModel({
   } else if (family.id === 'fortune') {
     effectType = effect.pole === 'gift' ? 'ore_gain' : 'ore_loss';
     effectAmount = effect.pole === 'gift' ? effect.magnitude : -effect.magnitude;
+    const share = effect.magnitude / 100;
+    oreMultiplier = Math.max(0.45, Math.min(1.8,
+      effect.pole === 'gift' ? 1 + share : 1 - share));
   }
+
+  // The telling is built from the same numbers about to be applied, so it
+  // cannot promise a wound the game does not open. Recent tellings are passed
+  // in so the cave does not repeat itself.
+  const narrative = narrate({
+    answer: basisAnswer,
+    speaker: basisName,
+    effect,
+    reading,
+    hpDelta,
+    oreMultiplier,
+    seed: `${seed}|${effect.id}|${chronicle.length}`,
+    avoid: chronicle.slice(-8).map((entry) => entry?.note).filter(Boolean),
+  });
+
+  const nextChronicle = [
+    ...(chronicle || []),
+    {
+      chapter: chronicle.length + 1,
+      note: narrative,
+      fateId: effect.id,
+      family: family.id,
+      target: target.name,
+    },
+  ];
 
   return {
     fateId: effect.id,
@@ -362,8 +430,10 @@ export async function weaveFateWithModel({
       local_pole: effect.pole,
       local_magnitude: Number(effect.magnitude.toFixed(3)),
       local_duration: effect.duration,
+      local_tier: effect.tier,
+      local_note: effect.note,
     },
-    chronicle: chronicle,
+    chronicle: nextChronicle,
     meta: {
       source,
       basis: basis ? 'other' : 'self',
@@ -375,6 +445,17 @@ export async function weaveFateWithModel({
       durationWord: durationWord(effect.duration),
       semanticScore,
       effectId: effect.id,
+      reading: {
+        force: reading.force,
+        weight: reading.weight,
+        warmth: reading.warmth,
+        certainty: reading.certainty,
+        acquisition: reading.acquisition,
+        violence: reading.violence,
+        register: reading.register,
+        stance: reading.stance,
+        lengthBand: reading.lengthBand,
+      },
     },
   };
 }

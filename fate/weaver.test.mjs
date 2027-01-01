@@ -14,7 +14,19 @@ const VOCAB = [...new Set([...TAG_SETS.flat(), ...POLE_SETS.flat()])];
 function stubEmbedder(texts) {
   return texts.map((text) => {
     const lower = text.toLowerCase();
-    return VOCAB.map((tag) => (tag && lower.includes(tag) ? 1 : 0));
+    // Count occurrences, not just presence: a word said three times should
+    // weigh more than a word in the prompt. This is the shape of a real
+    // sentence embedding, reduced to a bag of tags.
+    return VOCAB.map((tag) => {
+      if (!tag) return 0;
+      let count = 0;
+      let at = lower.indexOf(tag);
+      while (at !== -1) {
+        count += 1;
+        at = lower.indexOf(tag, at + tag.length);
+      }
+      return count;
+    });
   });
 }
 
@@ -58,12 +70,12 @@ test('the fate is one of the five hundred, fully formed', async () => {
   assert.equal(result.effect.local_kind, effect.family);
   assert.equal(result.effect.local_pole, effect.pole);
   assert.ok(result.effect.local_duration === 20 || result.effect.local_duration === 45);
-  assert.ok(result.effect.world_note.includes('You said'));
+  assert.match(result.effect.world_note, /I kneel, dress the wound/);
 });
 
 test('the answer is quoted in the narrative, so cause is visible', async () => {
   const result = await weave({ answer: 'I split the risk and take half the ore.' });
-  assert.match(result.narrative, /You said "I split the risk/);
+  assert.match(result.narrative, /I split the risk and take half the ore/);
 });
 
 test('mercy mends, and the wound takes health away', async () => {
@@ -122,13 +134,15 @@ test('sometimes the cave builds on what another player said', async () => {
   assert.ok(found, 'expected at least one fate to grow from the other voice');
   assert.equal(found.target.id, 'b');
   assert.equal(found.meta.basisName, 'Bryn');
-  assert.match(found.narrative, /^Bryn said "/);
+  assert.match(found.narrative, /Bryn/);
+  assert.match(found.narrative, /I took the ore and left them/);
 });
 
 test('otherwise the fate grows from the answer just given', async () => {
   const result = await weave({ seed: 'own-voice' });
   assert.equal(result.meta.basis, 'self');
-  assert.match(result.narrative, /^You said "/);
+  assert.match(result.narrative, /I kneel, dress the wound/);
+  assert.doesNotMatch(result.narrative, /Bryn/);
 });
 
 test('the next question comes from the same family as the fate', async () => {
@@ -178,4 +192,48 @@ test('hashing is stable and spreads', () => {
   const seen = new Set();
   for (let i = 0; i < 200; i += 1) seen.add(_internals.hashString(`answer ${i}`));
   assert.ok(seen.size > 190);
+});
+
+test('how hard the answer lands decides how hard the fate lands', async () => {
+  const quiet = await weave({ answer: 'Maybe I would take a little of the ore.' });
+  const loud = await weave({ answer: 'I TAKE THE ORE! ALL OF IT! GOLD AND GEMS AND EVERYTHING!' });
+  assert.equal(quiet.meta.family, 'fortune');
+  assert.equal(loud.meta.family, 'fortune');
+  assert.ok(loud.meta.tier > quiet.meta.tier, `${loud.meta.tier} should beat ${quiet.meta.tier}`);
+  assert.ok(loud.meta.reading.force > quiet.meta.reading.force);
+});
+
+test('a considered answer makes the fate hold longer', async () => {
+  const clipped = await weave({ answer: 'I save them.' });
+  const considered = await weave({
+    answer: 'If the tunnel keeps going, then I would follow it, because the only way out is deeper, and I would rather know what is down there than wait for it to come to me.',
+  });
+  assert.ok(considered.meta.reading.weight > clipped.meta.reading.weight);
+  assert.equal(considered.effect.local_duration, 45);
+  assert.equal(clipped.effect.local_duration, 20);
+});
+
+test('greed aims the fate at the richest player, not the weakest', async () => {
+  const richParty = [
+    { id: 'a', name: 'Ash', health: 100, ore: 0 },
+    { id: 'b', name: 'Bryn', health: 70, ore: 40 },
+    { id: 'c', name: 'Cass', health: 12, ore: 1 },
+  ];
+  const result = await weave({
+    answer: 'I take the ore, the gold and the gems. Profit is the only honest thing.',
+    party: richParty,
+  });
+  assert.equal(result.meta.family, 'fortune');
+  assert.equal(result.target.id, 'b');
+  assert.equal(result.meta.reading.acquisition > 0.25, true);
+});
+
+test('the cave remembers every fate it has told', async () => {
+  const first = await weave({ seed: 'chronicle-one' });
+  assert.equal(first.chronicle.length, 1);
+  assert.equal(first.chronicle[0].chapter, 1);
+  assert.equal(first.chronicle[0].note, first.narrative);
+  const second = await weave({ seed: 'chronicle-two', chronicle: first.chronicle });
+  assert.equal(second.chronicle.length, 2);
+  assert.equal(second.chronicle[1].chapter, 2);
 });

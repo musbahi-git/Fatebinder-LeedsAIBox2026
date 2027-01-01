@@ -16,6 +16,14 @@ pub enum ClientMessage {
         effect: FateEffect,
         next_question: String,
         player_answer: String,
+        /// The player whose answer produced the fate. Older clients omit this;
+        /// in that case the target is treated as the source.
+        #[serde(default)]
+        source_id: Option<Uuid>,
+        #[serde(default)]
+        source_name: String,
+        #[serde(default)]
+        source_question: String,
     },
 }
 
@@ -51,7 +59,15 @@ pub struct FateEffect {
     /// How long the local effect lasts, in seconds
     #[serde(default)]
     pub local_duration: f32,
+    /// Which strength band the weaver chose, 1-5
+    #[serde(default)]
+    pub local_tier: u8,
+    /// The short authored note for this fate, used in the cave's telling
+    #[serde(default)]
+    pub local_note: String,
 }
+
+fn one_f32() -> f32 { 1.0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StateSyncData {
@@ -91,6 +107,26 @@ pub enum ServerMessage {
         magnitude: f32,
         duration: f32,
         label: String,
+        /// Who spoke the fate into being. Equal to target_id when the cave
+        /// turns a player's own answer back on them.
+        #[serde(default)]
+        source_id: Option<Uuid>,
+        #[serde(default)]
+        source_name: String,
+        #[serde(default)]
+        source_answer: String,
+        #[serde(default)]
+        source_question: String,
+        /// The exact body change the server applied, so the telling cannot
+        /// promise a wound the game does not open.
+        #[serde(default)]
+        hp_delta: i32,
+        #[serde(default = "one_f32")]
+        ore_multiplier: f32,
+        #[serde(default)]
+        tier: u8,
+        #[serde(default)]
+        note: String,
     },
     ResolvedFate {
         player_id: Uuid,
@@ -98,6 +134,12 @@ pub enum ServerMessage {
         effect: FateEffect,
         next_question: Option<String>,
         player_answer: String,
+        #[serde(default)]
+        source_id: Option<Uuid>,
+        #[serde(default)]
+        source_name: String,
+        #[serde(default)]
+        source_question: String,
     },
     Error(String),
 }

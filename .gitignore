@@ -14,3 +14,10 @@ client/config.local.js
 # ide and local tooling
 .vs/
 .claude/
+
+# node tooling and test output
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
