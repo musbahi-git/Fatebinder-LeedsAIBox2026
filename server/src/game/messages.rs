@@ -5,7 +5,28 @@ use super::player::Player;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ClientMessage {
-    Join { room_id: String, name: String },
+    Join {
+        room_id: String,
+        name: String,
+        /// A random number this copy of the game made up for itself. Only ever
+        /// used to work out the player's tag.
+        #[serde(default)]
+        device: String,
+        /// Who this player was on a connection that has just dropped, in case
+        /// the server has not noticed yet.
+        #[serde(default)]
+        was: Option<Uuid>,
+    },
+    /// Everybody this player has blocked, by tag. Replaces the last list.
+    Block { tags: Vec<String> },
+    /// Report a player, or with no player, a line the cave spoke.
+    Report {
+        #[serde(default)]
+        player_id: Option<Uuid>,
+        reason: String,
+        #[serde(default)]
+        line: String,
+    },
     Move { position: [f32; 3], rotation: [f32; 2] },
     Mine { chunk_x: i32, chunk_y: i32, chunk_z: i32, x: usize, y: usize, z: usize },
     RequestChunk { chunk_x: i32, chunk_y: i32, chunk_z: i32 },
@@ -138,5 +159,8 @@ pub enum ServerMessage {
         #[serde(default)]
         source_question: String,
     },
+    /// A report was passed on. The reference is empty if there was nothing in it
+    /// to pass on.
+    ReportReceived { reference: String },
     Error(String),
 }

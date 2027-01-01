@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use super::conduct::{tag_for, Conduct, PLAIN_NAME};
 use super::player::Player;
 use crate::world::{Chunk, ChunkManager, chunk::Voxel};
 use super::messages::{StateSyncData, ChunkDelta};
@@ -12,6 +13,11 @@ use super::messages::{StateSyncData, ChunkDelta};
 /// plays the same numbers, so both sides agree on who is standing.
 pub const DOWNED_FOR: Duration = Duration::from_millis(4600);
 pub const REVIVE_HEALTH: u32 = 30;
+/// How long a cave waits for somebody whose connection dropped. A phone loses
+/// its line every time a call comes in.
+pub const HOLD_PLACE_FOR: Duration = Duration::from_secs(10 * 60);
+/// Empty caves worth holding at once. Past this they close straight away.
+const MAX_HELD_CAVES: usize = 200;
 /// Free text from players is shown to other players, so it has a size.
 pub const MAX_NAME: usize = 20;
 pub const MAX_ROOM: usize = 32;
@@ -30,12 +36,18 @@ pub struct GameState {
     /// last miner leaves, so nobody starts in somebody else's empty quarry.
     caves: HashMap<String, ChunkManager>,
     downed: HashMap<Uuid, Instant>,
+    /// What somebody who lost their connection was carrying, by room and tag.
+    held_places: HashMap<(String, String), (u32, u32, Instant)>,
+    /// Rooms with nobody in them that are still waiting for somebody.
+    held_caves: HashMap<String, Instant>,
     pub player_rooms: HashMap<Uuid, String>,
     pub rooms: HashMap<String, Vec<Uuid>>,
     pub room_chunk_deltas: HashMap<String, Vec<ChunkDelta>>,
     dirty_rooms: HashSet<String>,
     pub pending_fate_prompts: HashMap<Uuid, (String, Vec<String>)>,
-    pub pending_next_question: HashMap<String, String>,
+    /// The next question for each room, and who it came from.
+    pending_next_question: HashMap<String, (Uuid, String)>,
+    pub conduct: Conduct,
 }
 
 impl GameState {
@@ -44,22 +56,42 @@ impl GameState {
             players: HashMap::new(),
             caves: HashMap::new(),
             downed: HashMap::new(),
+            held_places: HashMap::new(),
+            held_caves: HashMap::new(),
             player_rooms: HashMap::new(),
             rooms: HashMap::new(),
             room_chunk_deltas: HashMap::new(),
             dirty_rooms: HashSet::new(),
             pending_fate_prompts: HashMap::new(),
             pending_next_question: HashMap::new(),
+            conduct: Conduct::default(),
         }
     }
 
-    pub fn join_player(&mut self, room: String, id: Uuid, name: String) -> Player {
-        let player = Player::new(id, name);
+    pub fn join_player(&mut self, room: String, id: Uuid, name: String, device: &str) -> Player {
+        let tag = tag_for(device, id);
+        self.conduct.arrive(id, &tag, &name, &room, Instant::now());
+        let name = if self.conduct.is_quiet(&tag) { PLAIN_NAME.to_string() } else { name };
+        let mut player = Player::new(id, name, tag);
+        self.held_caves.remove(&room);
+        if let Some((ore, health, _)) = self.held_places.remove(&(room.clone(), player.tag.clone())) {
+            player.ore_count = ore;
+            player.health = health;
+            if health == 0 { self.downed.insert(id, Instant::now()); }
+        }
         self.players.insert(id, player.clone());
         self.player_rooms.insert(id, room.clone());
         self.dirty_rooms.insert(room.clone());
         self.rooms.entry(room).or_default().push(id);
         player
+    }
+
+    /// Let go of a connection somebody has already replaced with a new one.
+    pub fn take_over(&mut self, was: Uuid, room: &str, device: &str) {
+        let theirs = self.players.get(&was).is_some_and(|p| p.tag == tag_for(device, Uuid::nil()));
+        if theirs && self.player_rooms.get(&was).is_some_and(|r| r == room) {
+            self.remove_player(was, true);
+        }
     }
 
     pub fn mark_room_dirty(&mut self, room: &str) {
@@ -145,8 +177,12 @@ impl GameState {
         StateSyncData { players: room_players, chunk_deltas }
     }
 
-    pub fn remove_player(&mut self, id: Uuid) {
-        self.players.remove(&id);
+    /// Take somebody out of their cave. `lost` means the connection went rather
+    /// than the player, so their place is held for a while.
+    pub fn remove_player(&mut self, id: Uuid, lost: bool) {
+        let now = Instant::now();
+        let player = self.players.remove(&id);
+        self.conduct.leave(id, now);
         self.pending_fate_prompts.remove(&id);
         self.downed.remove(&id);
         if let Some(room) = self.player_rooms.remove(&id) {
@@ -155,15 +191,38 @@ impl GameState {
                 room_players.retain(|&p_id| p_id != id);
                 empty = room_players.is_empty();
             }
+            if let (true, Some(player)) = (lost && self.held_caves.len() < MAX_HELD_CAVES, player) {
+                self.held_places.insert((room.clone(), player.tag), (player.ore_count, player.health, now));
+            }
             if empty {
                 self.rooms.remove(&room);
                 self.room_chunk_deltas.remove(&room);
                 self.dirty_rooms.remove(&room);
-                self.pending_next_question.remove(&room);
-                self.caves.remove(&room);
+                if self.held_places.keys().any(|(held, _)| *held == room) {
+                    self.held_caves.insert(room, now);
+                } else {
+                    self.close_cave(&room);
+                }
             } else {
                 self.dirty_rooms.insert(room);
             }
+        }
+    }
+
+    fn close_cave(&mut self, room: &str) {
+        self.pending_next_question.remove(room);
+        self.caves.remove(room);
+    }
+
+    /// Give up on anybody who has been gone too long to be coming back.
+    pub fn stop_waiting(&mut self, now: Instant) {
+        self.held_places.retain(|_, (_, _, since)| now.duration_since(*since) < HOLD_PLACE_FOR);
+        let over: Vec<String> = self.held_caves.iter()
+            .filter(|(_, since)| now.duration_since(**since) >= HOLD_PLACE_FOR)
+            .map(|(room, _)| room.clone()).collect();
+        for room in over {
+            self.held_caves.remove(&room);
+            self.close_cave(&room);
         }
     }
 
@@ -171,8 +230,17 @@ impl GameState {
         self.pending_fate_prompts.insert(player_id, (question, choices));
     }
 
-    pub fn next_question_seed(&self, room: &str) -> Option<String> {
-        self.pending_next_question.get(room).cloned()
+    /// What to ask this player next, unless it came from, or may be quoting,
+    /// somebody they have blocked.
+    pub fn next_question_for(&self, room: &str, id: Uuid) -> Option<String> {
+        let (author, question) = self.pending_next_question.get(room)?;
+        (*author == id || !self.conduct.is_wary(id, room)).then(|| question.clone())
+    }
+
+    /// Stop showing a name once nobody should hear from whoever chose it.
+    pub fn unname(&mut self, id: Uuid) {
+        if let Some(player) = self.players.get_mut(&id) { player.name = PLAIN_NAME.to_string(); }
+        if let Some(room) = self.player_rooms.get(&id) { self.dirty_rooms.insert(room.clone()); }
     }
 
     /// Settle a fate on a body and return the health change that actually
@@ -210,9 +278,8 @@ impl GameState {
         }
     }
 
-    pub fn set_next_question(&mut self, room: &str, question: String) {
-        tracing::info!(room, ?question, "Setting pending next question for room");
-        self.pending_next_question.insert(room.to_string(), question);
+    pub fn set_next_question(&mut self, room: &str, author: Uuid, question: String) {
+        self.pending_next_question.insert(room.to_string(), (author, question));
     }
 }
 
@@ -239,8 +306,8 @@ mod tests {
     fn digging_in_one_room_leaves_the_others_whole() {
         let mut state = GameState::new();
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        state.join_player("one".into(), a, "A".into());
-        state.join_player("two".into(), b, "B".into());
+        state.join_player("one".into(), a, "A".into(), "");
+        state.join_player("two".into(), b, "B".into(), "");
         let (x, y, z, c) = ore_in_spawn(&state, "one");
         let i = x + y * 16 + z * 256;
         assert!(state.mine(a, c, x, y, z));
@@ -252,18 +319,51 @@ mod tests {
     fn an_empty_room_closes_over() {
         let mut state = GameState::new();
         let a = Uuid::new_v4();
-        state.join_player("one".into(), a, "A".into());
+        state.join_player("one".into(), a, "A".into(), "");
         let (x, y, z, c) = ore_in_spawn(&state, "one");
         state.mine(a, c, x, y, z);
-        state.remove_player(a);
+        state.remove_player(a, false);
         assert_eq!(state.chunk_voxels("one", c.0, c.1, c.2)[x + y * 16 + z * 256], 2);
+    }
+
+    #[test]
+    fn a_dropped_connection_keeps_its_cave_and_ore_for_a_while() {
+        let mut state = GameState::new();
+        let device = "a-device-of-some-length";
+        let first = Uuid::new_v4();
+        state.join_player("one".into(), first, "A".into(), device);
+        let (x, y, z, c) = ore_in_spawn(&state, "one");
+        let i = x + y * 16 + z * 256;
+        state.mine(first, c, x, y, z);
+        state.apply_body_change(first, -40, 1.0);
+        state.remove_player(first, true);
+        state.stop_waiting(Instant::now() + HOLD_PLACE_FOR / 2);
+
+        let second = Uuid::new_v4();
+        let back = state.join_player("one".into(), second, "A".into(), device);
+        assert_eq!((back.ore_count, back.health), (1, 60));
+        assert_eq!(state.chunk_voxels("one", c.0, c.1, c.2)[i], 0);
+        let stranger = state.join_player("one".into(), Uuid::new_v4(), "B".into(), "another-device-entirely");
+        // Nobody else can claim a place by knowing whose it was.
+        state.take_over(second, "one", "another-device-entirely");
+        assert!(state.players.contains_key(&second));
+        state.take_over(second, "one", device);
+        let second = Uuid::new_v4();
+        assert_eq!(state.join_player("one".into(), second, "A".into(), device).ore_count, 1);
+        assert_eq!(stranger.ore_count, 0);
+
+        state.remove_player(stranger.id, false);
+        state.remove_player(second, true);
+        state.stop_waiting(Instant::now() + HOLD_PLACE_FOR);
+        assert_eq!(state.chunk_voxels("one", c.0, c.1, c.2)[i], 2);
+        assert_eq!(state.join_player("one".into(), second, "A".into(), device).ore_count, 0);
     }
 
     #[test]
     fn a_downed_miner_gets_up_on_the_server_too() {
         let mut state = GameState::new();
         let a = Uuid::new_v4();
-        state.join_player("one".into(), a, "A".into());
+        state.join_player("one".into(), a, "A".into(), "");
         assert_eq!(state.apply_body_change(a, i32::MIN, f32::NAN), -100);
         state.revive_downed(Instant::now());
         assert_eq!(state.players[&a].health, 0);
@@ -275,7 +375,7 @@ mod tests {
     fn wild_coordinates_and_text_are_contained() {
         let mut state = GameState::new();
         let a = Uuid::new_v4();
-        state.join_player("one".into(), a, "A".into());
+        state.join_player("one".into(), a, "A".into(), "");
         assert!(!state.mine(a, (i32::MAX, 0, i32::MIN), 0, 0, 0));
         assert!(state.chunk_voxels("one", i32::MAX, 0, 0).iter().all(|v| *v == 0));
         assert_eq!(clean_text("  a\nb\u{7} ", 20), "ab");

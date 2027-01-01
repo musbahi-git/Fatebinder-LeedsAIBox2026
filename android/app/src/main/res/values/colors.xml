@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cave">#090000</color>
+    <color name="icon_ground">#160100</color>
+</resources>

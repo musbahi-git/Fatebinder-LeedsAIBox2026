@@ -1,0 +1,56 @@
+plugins { id 'com.android.application' }
+
+// One version number for every build of the game.
+def version = new groovy.json.JsonSlurper().parse(file('../../desktop/package.json')).version
+def (major, minor, patch) = version.tokenize('.')*.toInteger()
+
+// Path and passwords for the upload key, kept out of the repo. Without it the
+// release build comes out unsigned.
+def keys = new Properties()
+def keyFile = rootProject.file(System.getenv('FATEBINDER_KEYS') ?: 'keystore.properties')
+if (keyFile.exists()) keyFile.withInputStream { keys.load(it) }
+
+android {
+    namespace = 'com.musbahi.fatebinder'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'com.musbahi.fatebinder'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = major * 10000 + minor * 100 + patch
+        versionName = version
+    }
+
+    signingConfigs {
+        if (keys.storeFile) {
+            upload {
+                storeFile = file(keys.storeFile)
+                storePassword = keys.storePassword
+                keyAlias = keys.keyAlias
+                keyPassword = keys.keyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = signingConfigs.findByName('upload')
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint { abortOnError = true }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.16.0'
+    implementation 'androidx.webkit:webkit:1.14.0'
+}

@@ -8,6 +8,8 @@ export async function enterGame(page, { cave = '', name = '' } = {}) {
   if (name) await page.locator('#start-name').fill(name);
   if (cave) await page.locator('#start-cave').fill(cave);
   await page.locator(cave ? '#start-crew' : '#start-solo').click();
+  const agree = page.locator('.rules-agree');
+  if (cave && await agree.isVisible()) await agree.click();
   await expect.poll(
     () => page.evaluate(() => {
       const snap = window.__fatebinder.snapshot();

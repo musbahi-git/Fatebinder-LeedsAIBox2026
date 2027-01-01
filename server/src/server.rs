@@ -7,16 +7,22 @@ use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, RwLock};
 use tokio::time::MissedTickBehavior;
-use tokio_tungstenite::{accept_async_with_config, tungstenite::{protocol::WebSocketConfig, Message}};
+use tokio_tungstenite::{accept_async_with_config, tungstenite::{protocol::{frame::coding::CloseCode, WebSocketConfig}, Message}};
 use tracing::info;
 use uuid::Uuid;
 
 use crate::game::{ClientMessage, GameState, ServerMessage, SharedGameState};
-use crate::game::state::{clean_text, MAX_ANSWER, MAX_NAME, MAX_ROOM};
+use crate::game::conduct::{decent, decent_name, is_private, Conduct, Report};
+use crate::game::messages::FateEffect;
+use crate::game::state::{clean_text, MAX_ANSWER, MAX_ROOM};
 use crate::mind::{Mind, Told};
 
 /// Nothing a client sends is anywhere near this big.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Enough for a bad evening, too few to bury somebody under.
+const MAX_REPORTS: u32 = 12;
+/// A phone that was put away mid-game can leave its line open with nobody on it.
+const SILENT_FOR: Duration = Duration::from_secs(20 * 60);
 
 pub type ClientRegistry = Arc<RwLock<HashMap<Uuid, mpsc::UnboundedSender<ServerMessage>>>>;
 
@@ -60,7 +66,10 @@ fn build_question(last: Option<String>) -> (String, Vec<String>) {
 pub async fn run() -> Result<()> {
     println!("\nThe Fatebinder Server starting...\n");
 
-    let state: SharedGameState = Arc::new(RwLock::new(GameState::new()));
+    let mut game = GameState::new();
+    // Tags of players nobody should hear from, kept across restarts.
+    game.conduct = Conduct::new(&std::env::var("QUIET_TAGS").unwrap_or_default());
+    let state: SharedGameState = Arc::new(RwLock::new(game));
     let registry: ClientRegistry = Arc::new(RwLock::new(HashMap::new()));
     let mind = Mind::wake();
 
@@ -76,6 +85,10 @@ pub async fn run() -> Result<()> {
             let heartbeat = ticks % 150 == 0;
             let mut state_lock = ticker_state.write().await;
             state_lock.revive_downed(Instant::now());
+            if heartbeat {
+                state_lock.conduct.forget_old(Instant::now());
+                state_lock.stop_waiting(Instant::now());
+            }
             if state_lock.rooms.is_empty() {
                 continue;
             }
@@ -152,6 +165,74 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
+/// Hand a report to whoever looks after the game: always to the log, and to
+/// REPORT_WEBHOOK as well if there is one. A Discord webhook reads `content`, a
+/// Slack one reads `text`.
+fn pass_on(report: Report) {
+    tracing::warn!("{}", report.text);
+    let Ok(url) = std::env::var("REPORT_WEBHOOK") else { return };
+    tokio::task::spawn_blocking(move || {
+        let text: String = report.text.chars().take(1900).collect();
+        let body = serde_json::json!({ "content": text, "text": text, "allowed_mentions": { "parse": [] } });
+        let sent = ureq::post(&url).timeout(Duration::from_secs(15)).send_json(body);
+        // The address is a secret, and the error can quote it.
+        if sent.is_err() { tracing::error!("Report {} did not reach the webhook", report.reference); }
+    });
+}
+
+/// Every piece of text in a fate comes from a player's machine, so none of it is
+/// passed on without a size.
+fn trim_effect(effect: FateEffect) -> FateEffect {
+    FateEffect {
+        world_note: clean_text(&effect.world_note, MAX_ANSWER),
+        effect_type: clean_text(&effect.effect_type, 40),
+        suggested_choices: effect.suggested_choices.iter().take(6).map(|c| clean_text(c, 80)).collect(),
+        local_kind: clean_text(&effect.local_kind, 40),
+        local_pole: clean_text(&effect.local_pole, 40),
+        local_note: clean_text(&effect.local_note, MAX_ANSWER),
+        ..effect
+    }
+}
+
+/// The same effect, fit for strangers.
+fn decent_effect(effect: &FateEffect) -> FateEffect {
+    FateEffect {
+        world_note: decent(&effect.world_note),
+        suggested_choices: effect.suggested_choices.iter().map(|c| decent(c)).collect(),
+        local_note: decent(&effect.local_note),
+        ..effect.clone()
+    }
+}
+
+/// A telling as somebody else in the cave gets it. `wary` also leaves out the
+/// questions, which can quote a third person.
+fn for_strangers(message: ServerMessage, wary: bool) -> ServerMessage {
+    let question = |text: String| if wary { String::new() } else { decent(&text) };
+    match message {
+        ServerMessage::FateStrike {
+            target_id, kind, pole, magnitude, duration, label, source_id, source_name, source_answer,
+            source_question, hp_delta, ore_multiplier, tier, note, cave_line,
+        } => ServerMessage::FateStrike {
+            target_id, kind, pole, magnitude, duration, source_id, source_name, hp_delta, ore_multiplier, tier, cave_line,
+            label: decent(&label),
+            source_answer: decent(&source_answer),
+            source_question: question(source_question),
+            note: decent(&note),
+        },
+        ServerMessage::ResolvedFate {
+            player_id, title, effect, next_question, player_answer, source_id, source_name, source_question,
+        } => ServerMessage::ResolvedFate {
+            player_id, source_id, source_name,
+            title: decent(&title),
+            effect: decent_effect(&effect),
+            next_question: next_question.map(question),
+            player_answer: decent(&player_answer),
+            source_question: question(source_question),
+        },
+        other => other,
+    }
+}
+
 /// One player's conversation with the cave: what it is reading for them now,
 /// what it has already told them, and the line it is holding for their fate.
 #[derive(Clone, Default)]
@@ -203,15 +284,13 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
 
     while let Some(msg) = ws_receiver.next().await {
         if let Ok(Message::Text(text)) = msg {
-            if let Ok(ClientMessage::Join { room_id, name }) = serde_json::from_str(&text) {
+            if let Ok(ClientMessage::Join { room_id, name, device, was }) = serde_json::from_str(&text) {
                 let room_id = clean_text(&room_id, MAX_ROOM);
                 if room_id.is_empty() { continue; }
-                let name = match clean_text(&name, MAX_NAME) {
-                    n if n.is_empty() => "Miner".to_string(),
-                    n => n,
-                };
+                let name = decent_name(&name);
                 let mut state_lock = state.write().await;
-                let _player = state_lock.join_player(room_id.clone(), client_id, name);
+                if let Some(was) = was { state_lock.take_over(was, &room_id, &device); }
+                let _player = state_lock.join_player(room_id.clone(), client_id, name, &device);
                 current_room = room_id;
 
                 let welcome = ServerMessage::Welcome { id: client_id };
@@ -239,8 +318,16 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
     });
 
     let ear = Ear::default();
+    let mut reports = 0;
 
-    while let Some(Ok(msg)) = ws_receiver.next().await {
+    // Somebody who leaves, or shuts the page, says so. Anything else is a lost
+    // connection, and so is a close code from the 4000s, which the tests use.
+    let mut lost = true;
+
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(SILENT_FOR, ws_receiver.next()).await {
+        if let Message::Close(frame) = &msg {
+            lost = matches!(frame, Some(frame) if matches!(frame.code, CloseCode::Library(_)));
+        }
         if let Message::Text(text) = msg {
             if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
                 // Reading takes a moment, so it happens beside the room and not
@@ -283,8 +370,8 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             if (ore_count == 1 || ore_count % 3 == 0)
                                 && !state_lock.pending_fate_prompts.contains_key(&client_id)
                             {
-                                let (question, choices) = build_question(state_lock.next_question_seed(&current_room));
-                                info!(?client_id, ?current_room, ?question, "Fate trigger: sending FatePrompt");
+                                let (question, choices) = build_question(state_lock.next_question_for(&current_room, client_id));
+                                info!(?client_id, "Fate trigger: sending FatePrompt");
                                 state_lock.queue_fate_prompt(client_id, question.clone(), choices.clone());
 
                                 let prompt = ServerMessage::FatePrompt {
@@ -295,7 +382,6 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 {
                             let reg_lock = registry.read().await;
                                     if let Some(sender) = reg_lock.get(&client_id) {
-                                        info!(?client_id, ?current_room, ?question, "Sending FatePrompt to player");
                                         let _ = sender.send(prompt);
                                     }
                                 }
@@ -308,103 +394,100 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                         effect,
                         next_question,
                         player_answer,
-                        source_id,
-                        source_name,
                         source_question,
+                        ..
                     } => {
+                        state_lock.pending_fate_prompts.remove(&client_id);
                         // A fate can only land on somebody in the same cave.
                         if state_lock.player_rooms.get(&player_id) != Some(&current_room) {
-                            state_lock.pending_fate_prompts.remove(&client_id);
                             continue;
                         }
-                        let player_answer = clean_text(&player_answer, MAX_ANSWER);
-                        let source_question = clean_text(&source_question, MAX_ANSWER);
-                        let next_question = clean_text(&next_question, MAX_ANSWER);
-                        let source_name = clean_text(&source_name, MAX_NAME);
-                        // player_id is the target. The answer that caused the
-                        // fate belongs to the source, who may be somebody else.
-                        let source = source_id.unwrap_or(player_id);
-                        let speaker = if source_name.trim().is_empty() {
-                            state_lock.players.get(&source)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| "Another miner".to_string())
+                        // The words belong to whoever is on this connection. What
+                        // the message says about that is not taken on trust, or a
+                        // report could land on the wrong person.
+                        let Some(speaker) = state_lock.players.get(&client_id).map(|p| p.name.clone()) else { continue };
+                        let title = clean_text(&title, 120);
+                        let effect = trim_effect(effect);
+                        let answer = clean_text(&player_answer, MAX_ANSWER);
+                        let asked = clean_text(&source_question, MAX_ANSWER);
+                        let next = clean_text(&next_question, MAX_ANSWER);
+                        if !is_private(&current_room) { state_lock.conduct.hear(client_id, &answer); }
+                        info!(?player_id, source = ?client_id, "ResolvedMoralChoice received");
+
+                        // Nothing a blocked player does reaches whoever blocked
+                        // them. They are not told; it looks to them as if it did.
+                        let lands = state_lock.conduct.reaches(client_id, player_id);
+                        let applied_hp_delta = if lands {
+                            state_lock.apply_body_change(player_id, effect.hp_delta, effect.ore_multiplier)
                         } else {
-                            source_name
+                            0
                         };
-                        info!(
-                            ?player_id,
-                            ?source,
-                            ?current_room,
-                            ?title,
-                            ?next_question,
-                            "ResolvedMoralChoice received — applying consequence"
-                        );
-
-                        let applied_hp_delta =
-                            state_lock.apply_body_change(player_id, effect.hp_delta, effect.ore_multiplier);
-
-                        // Store next question for future prompts (room-scoped).
-                        state_lock.set_next_question(&current_room, next_question.clone());
-
-                        // The question belonged to whoever was asked it, which is
-                        // this connection and not the player it landed on.
-                        state_lock.pending_fate_prompts.remove(&client_id);
 
                         // The consequence that lands on the target's own screen: a change
                         // to how the cave feels, moves or looks for them, carrying the
-                        // words and the name of whoever caused it.
-                        if !effect.local_kind.is_empty() {
-                            let strike = ServerMessage::FateStrike {
-                                target_id: player_id,
-                                kind: effect.local_kind.clone(),
-                                pole: effect.local_pole.clone(),
-                                magnitude: effect.local_magnitude,
-                                duration: effect.local_duration,
-                                label: effect.world_note.clone(),
-                                source_id: Some(source),
-                                source_name: speaker.clone(),
-                                source_answer: player_answer.clone(),
-                                source_question: source_question.clone(),
-                                hp_delta: applied_hp_delta,
-                                ore_multiplier: effect.ore_multiplier,
-                                tier: effect.local_tier,
-                                note: effect.local_note.clone(),
-                                cave_line: ear.take_line(),
-                            };
-                            {
-                            let reg_lock = registry.read().await;
-                                if let Some(room_players) = state_lock.rooms.get(&current_room) {
-                                    for uuid in room_players {
-                                        if let Some(sender) = reg_lock.get(uuid) {
-                                            let _ = sender.send(strike.clone());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Also broadcast ResolvedFate with the full resolution for
-                        // clients that track the chronicle and next question.
+                        // words and the name of whoever caused it. ResolvedFate follows
+                        // with the whole story, for the chronicle and the next question.
+                        let strike = ServerMessage::FateStrike {
+                            target_id: player_id,
+                            kind: effect.local_kind.clone(),
+                            pole: effect.local_pole.clone(),
+                            magnitude: effect.local_magnitude,
+                            duration: effect.local_duration,
+                            label: effect.world_note.clone(),
+                            source_id: Some(client_id),
+                            source_name: speaker.clone(),
+                            source_answer: answer.clone(),
+                            source_question: asked.clone(),
+                            hp_delta: applied_hp_delta,
+                            ore_multiplier: effect.ore_multiplier,
+                            tier: effect.local_tier,
+                            note: effect.local_note.clone(),
+                            cave_line: if effect.local_kind.is_empty() { String::new() } else { ear.take_line() },
+                        };
                         let resolved = ServerMessage::ResolvedFate {
                             player_id,
-                            title: title.clone(),
-                            effect: effect.clone(),
-                            next_question: Some(next_question.clone()),
-                            player_answer: player_answer.clone(),
-                            source_id: Some(source),
+                            title,
+                            effect,
+                            next_question: Some(next.clone()),
+                            player_answer: answer,
+                            source_id: Some(client_id),
                             source_name: speaker,
-                            source_question,
+                            source_question: asked,
                         };
-                        {
-                            let reg_lock = registry.read().await;
-                            if let Some(room_players) = state_lock.rooms.get(&current_room) {
-                                for uuid in room_players {
-                                    if let Some(sender) = reg_lock.get(uuid) {
-                                        let _ = sender.send(resolved.clone());
-                                    }
-                                }
+                        let telling = [strike, resolved];
+                        let shared = telling.clone().map(|m| for_strangers(m, false));
+                        let guarded = telling.clone().map(|m| for_strangers(m, true));
+                        state_lock.set_next_question(&current_room, client_id, decent(&next));
+
+                        let reg_lock = registry.read().await;
+                        for listener in state_lock.rooms.get(&current_room).into_iter().flatten() {
+                            let Some(sender) = reg_lock.get(listener) else { continue };
+                            if !state_lock.conduct.reaches(client_id, *listener) { continue; }
+                            let version = if *listener == client_id {
+                                &telling
+                            } else if state_lock.conduct.is_wary(*listener, &current_room) {
+                                &guarded
+                            } else {
+                                &shared
+                            };
+                            for message in version {
+                                if matches!(message, ServerMessage::FateStrike { kind, .. } if kind.is_empty()) { continue; }
+                                let _ = sender.send(message.clone());
                             }
                         }
+                    }
+                    ClientMessage::Block { tags } => state_lock.conduct.refuse(client_id, tags),
+                    ClientMessage::Report { player_id, reason, line } => {
+                        reports += 1;
+                        let report = if reports > MAX_REPORTS { None } else {
+                            state_lock.conduct.report(client_id, player_id, &reason, &line)
+                        };
+                        let reference = report.as_ref().map(|r| r.reference.clone()).unwrap_or_default();
+                        if let Some(report) = report {
+                            if let (true, Some(about)) = (report.quieted, player_id) { state_lock.unname(about); }
+                            pass_on(report);
+                        }
+                        let _ = tx.send(ServerMessage::ReportReceived { reference });
                     }
                     _ => {}
                 }
@@ -419,6 +502,6 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
     }
     {
         let mut state_lock = state.write().await;
-        state_lock.remove_player(client_id);
+        state_lock.remove_player(client_id, lost);
     }
 }

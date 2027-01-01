@@ -7,6 +7,8 @@ use uuid::Uuid;
 pub struct Player {
 	pub id: Uuid,
 	pub name: String,
+	/// The same from one visit to the next, so a block can last.
+	pub tag: String,
 	pub position: [f32; 3],
 	pub rotation: [f32; 2],
 	pub health: u32,
@@ -14,10 +16,11 @@ pub struct Player {
 }
 
 impl Player {
-	pub fn new(id: Uuid, name: String) -> Self {
+	pub fn new(id: Uuid, name: String, tag: String) -> Self {
 		Self {
 			id,
 			name,
+			tag,
 			position: [0.0, 32.0, 0.0],
 			rotation: [0.0, 0.0],
 			health: 100,

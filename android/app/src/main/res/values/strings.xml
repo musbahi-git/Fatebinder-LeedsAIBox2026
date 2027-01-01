@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fatebinder</string>
+    <string name="old_web_view">Fatebinder draws its cave with Android System WebView, and the one on this phone is too old. Update it in the Play Store, then open the game again.</string>
+    <string name="update">Update</string>
+    <string name="close">Close</string>
+</resources>

@@ -279,6 +279,24 @@
         .pause-controls span { display: flex; justify-content: space-between; gap: 10px; }
         .pause-controls b { color: #e6a377; font-weight: 600; }
 
+        /* ── People, reports and rules ─────────────────────────── */
+        #people, #rules {
+            display: none; position: fixed; inset: 0; z-index: 95;
+            background: rgba(8, 0, 0, 0.86); align-items: center; justify-content: center; padding: 24px;
+        }
+        #people.show, #rules.show { display: flex; }
+        .people-row { padding: 12px 0; border-top: 1px solid rgba(255, 106, 31, 0.14); }
+        .people-name { font-size: 15px; font-weight: 650; color: #ffe0b8; overflow-wrap: anywhere; }
+        .people-said { margin-top: 4px; font-family: var(--serif); font-size: 13.5px; line-height: 1.5; color: #d6ab91; overflow-wrap: anywhere; }
+        .people-note { margin-top: 6px; font-size: 13px; color: #ffcf9e; }
+        .people-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        .people-actions .pause-btn { flex: 0 1 auto; padding: 10px 14px; }
+        .people-heading { margin: 16px 0 8px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.05em; color: #d8a184; }
+        .people-foot, .start-links { margin-top: 16px; font-size: 13px; color: #c9a58c; }
+        .people-foot a, .start-links a, .rules-list a { color: #ffb37a; }
+        .rules-list { margin: 0 0 18px; padding-left: 20px; font-size: 14.5px; line-height: 1.55; color: #e9c3a4; }
+        .rules-list li { margin-bottom: 6px; }
+
         /* ── Start screen ──────────────────────────────────────── */
         #instructions {
             position: absolute; inset: 0; z-index: 10;
@@ -574,8 +592,37 @@
             </div>
             <p class="setting-note">Some of the cave's lines were written by Llama 3.2. Built with Llama.</p>
             <div class="pause-actions">
+                <button class="pause-btn" id="pause-people" type="button">People and reports</button>
                 <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
                 <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="people" role="dialog" aria-modal="true" aria-labelledby="people-title">
+        <div class="pause-box">
+            <h2 class="pause-title" id="people-title">People and reports</h2>
+            <div class="people-list"></div>
+            <p class="people-foot">A report sends the person's name and the last few things they said to whoever runs the game. Blocking somebody hides them, and nothing they say or do reaches you.</p>
+            <p class="people-foot"><a href="./rules.html" target="_blank" rel="noopener">Rules</a> · <a href="./privacy.html" target="_blank" rel="noopener">Privacy</a></p>
+            <div class="pause-actions"><button class="pause-btn people-close" type="button">Back</button></div>
+        </div>
+    </div>
+
+    <div id="rules" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+        <div class="pause-box">
+            <h2 class="pause-title" id="rules-title">Before you meet anybody</h2>
+            <ul class="rules-list">
+                <li>Other people see your name and what you answer.</li>
+                <li>No hate, threats, bullying, sexual content or anything illegal.</li>
+                <li>Do not share anybody's personal details, including your own.</li>
+                <li>You can report or block anybody from the menu.</li>
+                <li>Playing with others is for people aged 13 and over.</li>
+            </ul>
+            <p class="people-foot">Agreeing means you accept the <a href="./rules.html" target="_blank" rel="noopener">rules</a>. The <a href="./privacy.html" target="_blank" rel="noopener">privacy page</a> says what the game keeps.</p>
+            <div class="pause-actions">
+                <button class="pause-btn rules-decline" type="button">Not now</button>
+                <button class="pause-btn rules-agree" type="button">I agree</button>
             </div>
         </div>
     </div>
@@ -611,6 +658,7 @@
                 <span><b>Mine</b><kbd>Tap, or hold Mine</kbd></span>
                 <span><b>Sprint</b><kbd>Push to the rim</kbd></span>
             </div>
+            <div class="start-links"><a href="./rules.html" target="_blank" rel="noopener">Rules</a> · <a href="./privacy.html" target="_blank" rel="noopener">Privacy</a></div>
             <div class="start-foot">Friends who type the same cave name meet in the same cave</div>
         </div>
     </div>

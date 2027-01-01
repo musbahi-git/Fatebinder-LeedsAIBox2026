@@ -272,7 +272,40 @@ function pickVoice() {
   return pool.find((v) => /en[-_]GB/i.test(v.lang)) ?? pool[0] ?? null;
 }
 
+// The Android app lends the game the phone's own voice, which the web view it
+// runs in cannot reach by itself. It calls back with the number it was given.
+const phoneVoice = window.FatebinderVoice;
+let phoneSaying = null;
+
+function settlePhone(id, spoken) {
+  if (phoneSaying?.id !== id) return;
+  const { resolve, guard } = phoneSaying;
+  phoneSaying = null;
+  clearTimeout(guard);
+  if (ambience) ambience.out.gain.setTargetAtTime(0.5, ctx.currentTime, 0.8);
+  resolve(spoken);
+}
+if (phoneVoice) window.fatebinderSpoken = settlePhone;
+
+function speakByPhone(text) {
+  hushCave();
+  const id = speechToken;
+  if (ambience) ambience.out.gain.setTargetAtTime(0.22, ctx.currentTime, 0.3);
+  return new Promise((resolve) => {
+    phoneSaying = { id, resolve, guard: setTimeout(() => settlePhone(id, false), 44_000) };
+    phoneVoice.speak(id, text, Math.min(1, volume * 1.1));
+  });
+}
+
+/** Silence everything while nobody is looking, and pick it up again after. */
+export function restAudio(resting) {
+  if (resting) hushCave();
+  if (!ctx) return;
+  (resting ? ctx.suspend() : ctx.resume()).catch(() => {});
+}
+
 export function hushCave() {
+  if (phoneSaying) { phoneVoice.stop(); settlePhone(phoneSaying.id, false); }
   speechToken += 1;
   try { window.speechSynthesis?.cancel(); } catch { /* no speech on this system */ }
   if (ambience) ambience.out.gain.setTargetAtTime(0.5, ctx.currentTime, 0.4);
@@ -286,6 +319,7 @@ export function hushCave() {
  */
 export function speakCave(text) {
   count('speak');
+  if (phoneVoice) return voiceOn && volume > 0 && text ? speakByPhone(String(text)) : Promise.resolve(false);
   const synth = window.speechSynthesis;
   if (!voiceOn || volume <= 0 || !synth || typeof SpeechSynthesisUtterance === 'undefined') return Promise.resolve(false);
   const voice = pickVoice();

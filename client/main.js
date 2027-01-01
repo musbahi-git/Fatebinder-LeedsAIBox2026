@@ -9,6 +9,8 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { weaveFate } from '../fate/weaver.js';
 import { createReader } from '../fate/reader.js';
 import { createTouch } from './touch.js';
+import { createConduct } from './conduct.js';
+import { createPeople } from './people.js';
 import {
   createProgress, currentDeed, gearFrom, noteEvent, progressLabel,
   progressTowards, rewardNames,
@@ -29,7 +31,7 @@ import { createPacer } from './pace.js';
 import { cutsceneFor } from '../fate/cutscenes.js';
 import {
   unlockAudio, setVolume, setVoiceEnabled, playSound, startAmbience, stopAmbience,
-  setHeartbeat, speakCave, hushCave, audioStatus,
+  setHeartbeat, speakCave, hushCave, restAudio, audioStatus,
 } from './audio.js';
 import {
   PUBLIC_CAVE, cleanCaveName, cleanPlayerName, randomPlayerName, soloRoom, roomLabel, retryDelay,
@@ -269,6 +271,7 @@ const touch = createTouch(document.getElementById('touch'), {
 // loses its lock by itself when that happens.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && touching) controls.unlock();
+  restAudio(document.hidden);
 });
 
 function syncSettingsUI() {
@@ -350,11 +353,13 @@ function setEntering(on, message = '') {
   startStatus.textContent = message;
 }
 
-function enterCave(mode) {
+async function enterCave(mode) {
   if (entering) return;
   unlockAudio();
-  // Browser bars take half the height of a phone on its side.
-  if (touching && !document.fullscreenElement) {
+  if (mode === 'crew' && !await people.agreed()) return;
+  // Browser bars take half the height of a phone on its side. The Android app
+  // has none.
+  if (touching && !document.fullscreenElement && !CFG.APP) {
     document.documentElement.requestFullscreen?.()
       .then(() => screen.orientation?.lock?.('landscape'))
       .catch(() => { /* not allowed here; it plays fine in a window */ });
@@ -407,6 +412,20 @@ function leaveCave() {
   instructions.style.display = 'flex';
 }
 
+/**
+ * One step back, for the button every Android phone has. False when there is
+ * nowhere further back to go and the app should be put away instead.
+ */
+window.fatebinderBack = () => {
+  if (people.close()) return true;
+  if (dilemmaActive) return false;
+  if (cutsceneActive) { endCutscene(); return true; }
+  if (controls.isLocked) { controls.unlock(); return true; }
+  if (pausePanel.classList.contains('show')) { controls.lock(); return true; }
+  if (session) { leaveCave(); return true; }
+  return false;
+};
+
 startButtons[0].addEventListener('click', () => enterCave('solo'));
 startButtons[1].addEventListener('click', () => enterCave('crew'));
 startGo.addEventListener('click', () => { unlockAudio(); controls.lock(); });
@@ -420,7 +439,11 @@ controls.addEventListener('lock', () => {
   startGo.hidden = true;
   if (pickaxe) pickaxe.visible = spawned && !cutsceneActive;
   startStatus.textContent = '';
+  people.close();
   startAmbience();
+  // The line can drop while nobody is playing, a phone put away in a pocket
+  // most of all. Coming back is the moment to pick it up again.
+  if (session && ws?.readyState === WebSocket.CLOSED) { retries = 0; connect(); }
 });
 controls.addEventListener('unlock', () => {
   document.body.classList.remove('playing');
@@ -602,6 +625,9 @@ function resetRun() {
   clearChunks();
   clearCrew();
   reader.drop();
+  settleReport('');
+  people.forget();
+  lastCaveLine = '';
   for (const key in otherVoices) delete otherVoices[key];
   myId = null;
   spawned = false;
@@ -688,6 +714,70 @@ const reader = createReader({
   },
 });
 
+// ─────────────────────────────────────────────────────────────
+//  OTHER PEOPLE
+//  The server keeps what a blocked player says and does away from this screen.
+//  Their miner and their name are left out here.
+// ─────────────────────────────────────────────────────────────
+let storage = null;
+try { storage = window.localStorage; } catch { /* blocked inside some frames */ }
+const conduct = createConduct(storage);
+let lastCaveLine = '';
+let reportWaiting = null;
+
+function settleReport(reference) {
+  const waiting = reportWaiting;
+  reportWaiting = null;
+  if (!waiting) return;
+  clearTimeout(waiting.timer);
+  waiting.resolve(reference);
+}
+
+function sendReport({ id = null, reason, line = '' }) {
+  settleReport('');
+  if (ws?.readyState !== WebSocket.OPEN) return Promise.resolve('');
+  return new Promise((resolve) => {
+    reportWaiting = { resolve, timer: setTimeout(() => settleReport(''), 8000) };
+    ws.send(JSON.stringify({ Report: { player_id: id, reason, line } }));
+  });
+}
+
+function sendBlocks() {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ Block: { tags: conduct.tags() } }));
+}
+
+function removeMiner(uuid) {
+  scene.remove(otherPlayers[uuid].mesh);
+  disposeModel(otherPlayers[uuid].mesh);
+  delete otherPlayers[uuid];
+}
+
+const people = createPeople({
+  panel: document.getElementById('people'),
+  rules: document.getElementById('rules'),
+  conduct,
+  crew: () => {
+    const here = Object.entries(otherPlayers).map(([id, p]) => ({
+      id, tag: p.tag, name: p.name, said: otherVoices[id]?.answer ?? '',
+    }));
+    // Somebody who spoke and left can still be reported.
+    const gone = Object.values(otherVoices)
+      .filter((v) => v.tag && !otherPlayers[v.id] && !conduct.isBlocked(v.tag))
+      .map((v) => ({ id: v.id, tag: v.tag, name: v.name, said: v.answer }));
+    return [...here, ...gone];
+  },
+  lastLine: () => lastCaveLine,
+  report: sendReport,
+  onBlocksChanged: () => {
+    for (const uuid in otherPlayers) if (conduct.isBlocked(otherPlayers[uuid].tag)) removeMiner(uuid);
+    for (const id in otherVoices) if (conduct.isBlocked(otherVoices[id].tag)) delete otherVoices[id];
+    // Either may be quoting them.
+    pendingFateQuestion = pendingFateChoices = null;
+    sendBlocks();
+  },
+});
+document.getElementById('pause-people').addEventListener('click', () => people.open());
+
 function connect() {
   if (!session) return;
   const target = session;
@@ -699,7 +789,8 @@ function connect() {
     if (ws !== socket) return;
     retries = 0;
     document.getElementById('hud-room').innerText = roomLabel(target);
-    ws.send(JSON.stringify({ Join: { room_id: target.room, name: myName } }));
+    ws.send(JSON.stringify({ Join: { room_id: target.room, name: myName, device: conduct.device, was: myId } }));
+    sendBlocks();
     lastMoveX = lastMoveY = lastMoveZ = NaN;
     // The room may have changed or closed over while we were away.
     clearChunks();
@@ -727,6 +818,11 @@ function connect() {
 
     if (msg.AnswerRead) {
       reader.receive(msg.AnswerRead);
+      return;
+    }
+
+    if (msg.ReportReceived) {
+      settleReport(msg.ReportReceived.reference);
       return;
     }
 
@@ -762,6 +858,7 @@ function connect() {
       if (sourceId !== myId && rf.player_answer) {
         otherVoices[sourceId] = {
           id:       sourceId,
+          tag:      otherPlayers[sourceId]?.tag ?? '',
           name:     rf.source_name || otherPlayers[sourceId]?.name || 'Another miner',
           answer:   rf.player_answer,
           question: sourceQuestion(rf),
@@ -787,6 +884,7 @@ function connect() {
       let crewCount = 0;
       for (const uuid in sync.players) {
         const pData = sync.players[uuid];
+        if (uuid !== myId && conduct.isBlocked(pData.tag)) continue;
         crewCount += 1;
         if (uuid === myId) {
           const nextOre = pData.ore_count ?? oreCount;
@@ -803,6 +901,8 @@ function connect() {
           }
           continue;
         }
+        // The name is painted on the miner, so a new one means a new miner.
+        if (otherPlayers[uuid] && otherPlayers[uuid].name !== pData.name) removeMiner(uuid);
         if (!otherPlayers[uuid]) {
           const mesh = createMinerModel(pData.name);
           mesh.name = `miner:${uuid}`;
@@ -813,6 +913,7 @@ function connect() {
             mesh,
             targetPos: new THREE.Vector3(pData.position[0], pData.position[1] - EYE_HEIGHT, pData.position[2]),
             heading: 0,
+            tag: pData.tag ?? '',
             name: pData.name,
             health: pData.health ?? 100,
             ore: pData.ore_count ?? 0,
@@ -826,11 +927,7 @@ function connect() {
         }
       }
       for (const uuid in otherPlayers) {
-        if (!sync.players[uuid]) {
-          scene.remove(otherPlayers[uuid].mesh);
-          disposeModel(otherPlayers[uuid].mesh);
-          delete otherPlayers[uuid];
-        }
+        if (!sync.players[uuid]) removeMiner(uuid);
       }
       const crewText = `Crew: ${crewCount}`;
       if (hudCrewEl.textContent !== crewText) hudCrewEl.textContent = crewText;
@@ -1029,6 +1126,7 @@ function pumpCaveVoice() {
   if (!card || !textEl) return;
   caveVoiceBusy = true;
   const text = caveVoiceQueue.shift();
+  lastCaveLine = text;
   textEl.textContent = text;
   card.classList.add('show');
   clearTimeout(caveVoiceTimer);

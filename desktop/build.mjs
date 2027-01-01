@@ -3,8 +3,13 @@
 //   dist/web            the browser version, ready to zip
 //   dist/windows        Fatebinder.exe and what it needs
 //   dist/linux          the same for Linux
+//   dist/*.aab, *.apk   the Android app, for Google Play and for a phone
 //
-// Usage: node desktop/build.mjs [web] [windows] [linux]   (all by default)
+// Usage: node desktop/build.mjs [web] [windows] [linux] [android]
+//
+// Android is only built when asked for: it needs a JDK and the Android SDK, with
+// JAVA_HOME and ANDROID_HOME pointing at them, and android/keystore.properties
+// to come out signed.
 //
 // The Windows server is cross-compiled, which needs the x86_64-pc-windows-gnu
 // Rust target and the MinGW linker.
@@ -24,19 +29,20 @@ const { version } = JSON.parse(await readFile(path.join(HERE, 'package.json')));
 
 const wanted = process.argv.slice(2);
 const want = (name) => wanted.length === 0 || wanted.includes(name);
+const sizeOf = (body) => `${(body.length / 1e6).toFixed(1)} MB  sha256 ${createHash('sha256').update(body).digest('hex')}`;
 
 /** The game itself: no tests, no tooling, every library on board. */
-async function assembleGame(out) {
+async function assembleGame(out, config = {}) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   const shipped = (file) => !/\.test\.mjs$|package\.json$/.test(file);
-  await cp(path.join(ROOT, 'index.html'), path.join(out, 'index.html'));
+  for (const page of ['index.html', 'rules.html', 'privacy.html']) await cp(path.join(ROOT, page), path.join(out, page));
   for (const dir of ['client', 'fate', 'vendor']) {
     await cp(path.join(ROOT, dir), path.join(out, dir), { recursive: true, filter: shipped });
   }
   await cp(path.join(ROOT, 'LICENSE'), path.join(out, 'LICENSE.txt'));
   await cp(path.join(HERE, 'THIRD-PARTY.txt'), path.join(out, 'THIRD-PARTY.txt'));
-  await writeFile(path.join(out, 'client', 'config.js'), `window.FATEBINDER_CONFIG = ${JSON.stringify({ WS_URL: ONLINE })};\n`);
+  await writeFile(path.join(out, 'client', 'config.js'), `window.FATEBINDER_CONFIG = ${JSON.stringify({ WS_URL: ONLINE, ...config })};\n`);
 }
 
 function buildServer(target) {
@@ -104,8 +110,7 @@ async function zip(folder, name) {
   await rm(file, { force: true });
   execFileSync('zip', ['-q', '-r', '-9', '-y', file, '.'], { cwd: path.join(DIST, folder), stdio: 'inherit' });
   const body = await readFile(file);
-  const digest = createHash('sha256').update(body).digest('hex');
-  console.log(`${name}  ${(body.length / 1e6).toFixed(1)} MB  sha256 ${digest}`);
+  console.log(`${name}  ${sizeOf(body)}`);
 }
 
 if (want('web')) {
@@ -119,4 +124,21 @@ if (want('windows')) {
 if (want('linux')) {
   await packageDesktop({ platform: 'linux', folder: 'linux', serverFile: buildServer() });
   await zip('linux', `fatebinder-linux-${version}.zip`);
+}
+if (wanted.includes('android') || wanted.includes('android-debug')) {
+  const debug = wanted.includes('android-debug');
+  const project = path.join(ROOT, 'android');
+  await assembleGame(path.join(project, 'app/src/main/assets/game'), { APP: true });
+  execFileSync(path.join(project, 'gradlew'), debug ? ['assembleDebug'] : ['lintRelease', 'bundleRelease', 'assembleRelease'],
+    { cwd: project, stdio: 'inherit' });
+  await mkdir(DIST, { recursive: true });
+  const outputs = path.join(project, 'app/build/outputs');
+  const made = debug ? [['apk/debug', 'apk']] : [['bundle/release', 'aab'], ['apk/release', 'apk']];
+  for (const [dir, type] of made) {
+    const [file] = (await readdir(path.join(outputs, dir))).filter((f) => f.endsWith(`.${type}`));
+    const name = `fatebinder-android-${version}${debug ? '-debug' : ''}.${type}`;
+    const body = await readFile(path.join(outputs, dir, file));
+    await writeFile(path.join(DIST, name), body);
+    console.log(`${name}  ${sizeOf(body)}`);
+  }
 }

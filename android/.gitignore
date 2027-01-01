@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+# Whoever holds these can publish updates as the game. Never commit them.
+keystore.properties
+*.jks
+*.keystore
+# Copied in from the game by desktop/build.mjs.
+app/src/main/assets/

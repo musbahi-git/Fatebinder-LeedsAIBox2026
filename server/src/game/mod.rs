@@ -1,3 +1,4 @@
+pub mod conduct;
 pub mod messages;
 pub mod player;
 pub mod state;
