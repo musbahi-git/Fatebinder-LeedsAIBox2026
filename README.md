@@ -31,7 +31,8 @@ Players mine procedural Martian caves in first person. The cave sets small tasks
 
 ### Assets 
 - no downloaded 3D models: the miners, the pickaxe and the body you see in cutscenes are built at runtime
-- flat shaders, mostly red tones for the Mars aesthetic
+- sixteen-pixel block faces painted at start-up, mostly red tones for the Mars aesthetic
+- every sound is synthesised with Web Audio, and the cave speaks with the voices your system already has
 - system fonts only, so the HUD never waits on a webfont
 
 
@@ -42,7 +43,7 @@ Players mine procedural Martian caves in first person. The cave sets small tasks
 1. *Space* to jump, *Shift* to sprint, *C* to crouch
 1. Mouse to look; sensitivity, field of view and vertical look live in the Esc menu
 1. Hold left click to mine. The first click bites immediately and the pick keeps swinging while you hold
-1. *Esc* pauses and opens the settings. They are kept in the browser for the next visit
+1. *Esc* pauses and opens the settings: look, sound, the cave's spoken voice, and less shaking and flicker. They are kept for the next visit
 
 ## World
 
@@ -82,8 +83,10 @@ node --test fate/deeds.test.mjs
 ```
 
 ### Multiplayer
-- raw WebSocket rooms; everyone who opens the page joins the same cave
-- server-authoritative at 30fps ticks
+- *Enter alone* opens a private cave; *Enter with others* joins the open one, or whichever cave name you type
+- each cave is dug separately and closes over once the last miner leaves
+- nothing connects until somebody presses a button, so an open tab never wakes a sleeping server
+- raw WebSockets with an authoritative server that only sends what changed
 - sync positions, rotations, voxel changes, health and inventory
 
 #### Fates
@@ -93,8 +96,9 @@ question. Answer it in your own words and the cave reads the answer and answers
 back with a consequence that lands on somebody in the party.
 
 Reading the answer is done by a small model that runs in the browser: a
-22M-parameter sentence encoder, quantised to about 23MB, fetched from a public
-CDN the first time a question comes up and cached after that. It runs on WASM on
+22M-parameter sentence encoder, quantised to about 23MB. It starts loading when a
+player enters a cave, from a public CDN on the hosted page and from the build
+itself in the packaged versions, and is cached after that. It runs on WASM on
 the player's own machine, needs no API key and costs nothing to host. If it
 cannot load within five seconds the game falls back to scoring keywords, so a
 slow connection never stalls a session.
@@ -130,7 +134,9 @@ The cave's spoken narration is written by a second, separate model: Llama 3.2 1B
 Instruct, quantised to q4f16 (about 1.1GB) and pinned to an exact commit on
 Hugging Face. It runs in a Web Worker on the player's own machine, starts
 loading only after they begin a game, and is cached by the browser after the
-first visit. It is asked for one short line at a time; the game keeps a few
+first visit. The *Living narrator* switch in
+the Esc menu turns it off, and the packaged builds leave it off until the player
+asks for it. It is asked for one short line at a time; the game keeps a few
 ready and takes one when a fate lands, so a telling never waits for a token.
 Every generated line is checked before it is shown: numbers, mechanics, names,
 markup, assistant talk and anything that breaks the cave's voice are thrown
@@ -160,8 +166,9 @@ cargo build --release -p fatebinder-server
 ```
 
 It listens on 4000 unless `PORT` says otherwise. Serve the repo root as static
-files (`python3 -m http.server 3000`) and open `http://localhost:3000`. The page
-loads three.js from a CDN, so it needs an internet connection.
+files (`python3 -m http.server 3000`) and open `http://localhost:3000`. three.js
+is kept in `vendor/`, so that is enough to play. `HOST` picks the address the
+server listens on, which is every interface unless you say otherwise.
 
 ### Playing with other people
 
@@ -194,8 +201,28 @@ Whichever host you use, put its https address in `client/config.js` as `wss://`
 before you publish. On Render the static build writes that file for you from the
 server's address.
 
-The page only reconnects while someone is playing, or on a first load that might
-be a cold start. An idle tab left open will not keep waking a sleeping server.
+The page only reconnects while someone is playing or waiting to get in. An idle
+tab left open will not keep waking a sleeping server.
+
+## Desktop and store builds
+
+`desktop/` wraps the same game in Electron. The app runs its own copy of the game
+server on a private local port, so playing alone works with no connection, and
+it joins the hosted server for shared caves.
+
+```
+rustup target add x86_64-pc-windows-gnu     # plus MinGW, for the Windows server
+cd desktop && npm install && npm run build
+```
+
+That writes `dist/web`, `dist/windows` and `dist/linux`, and a zip of each ready
+for itch.io. Name any of the three to build only that one. To play the first
+minute of a finished build automatically, unzip it and point the smoke test at it:
+
+```
+node desktop/smoke.mjs desktop path/to/Fatebinder.exe
+node desktop/smoke.mjs web http://localhost:8080/
+```
 
 ## Tests
 
@@ -205,7 +232,7 @@ The fate engine, narration, physics and local models have Node tests:
 npm test
 ```
 
-That runs `node --test fate/ client/physics.test.mjs` and needs no browser.
+That needs no browser. The server has its own: `cargo test`.
 
 The browser tests use Playwright against the real client and the Rust server:
 
@@ -217,6 +244,7 @@ npm run test:e2e
 
 They start both servers if they are not already running, then walk, jump, mine,
 hold the pick, take a fate, check the narration card and the downed state, change
-the settings and reload, and stage a cutscene through to its skip. The `?e2e=`
-query the tests use disables the narrator download, so the suite never fetches
+the settings and reload, listen for sound and speech, meet another miner in a
+shared cave, and stage a cutscene through to its skip. The `?e2e=`
+query the tests use skips both model downloads on entry, so the suite never fetches
 1GB of weights.

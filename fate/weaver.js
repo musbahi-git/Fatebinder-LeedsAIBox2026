@@ -24,9 +24,9 @@ import {
   targetBiasForReading,
 } from './reading.js';
 import { narrate, quoteAnswer } from './voice.js';
+import { modelSource, configureRuntime } from './model-source.js';
 
 const MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
-const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
 // If the model is not ready in this window the fate is woven by keyword and
 // the download carries on in the background for the next one.
 const MODEL_TIMEOUT_MS = 5000;
@@ -52,8 +52,9 @@ async function getExtractor() {
   if (!extractorPromise) {
     modelState = 'loading';
     extractorPromise = (async () => {
-      const mod = await import(TRANSFORMERS_URL);
-      if (mod.env) mod.env.allowLocalModels = false;
+      const source = modelSource();
+      const mod = await import(source.transformersUrl);
+      configureRuntime(mod, source, { localModels: true });
       const pipe = await mod.pipeline('feature-extraction', MODEL_ID, { dtype: 'q8' });
       modelState = 'ready';
       modelError = null;

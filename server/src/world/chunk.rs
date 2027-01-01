@@ -172,17 +172,11 @@ impl ChunkManager {
 		}
 	}
 
-	pub fn get_or_generate(&mut self, x: i32, y:i32, z: i32) -> &Chunk {
-		
-		self.chunks
-
-			.entry((x, y, z))
-			.or_insert_with(|| Chunk::generate(x,y,z))
+	pub fn get_or_generate(&mut self, x: i32, y: i32, z: i32) -> &mut Chunk {
+		self.chunks.entry((x, y, z)).or_insert_with(|| Chunk::generate(x, y, z))
 	}
 
-	pub fn get_mut(&mut self, x: i32, y: i32, z: i32) -> Option<&mut Chunk> {
-	
-				self.chunks.get_mut(&(x, y, z))
-	
-		}
+	pub fn get(&self, x: i32, y: i32, z: i32) -> Option<&Chunk> {
+		self.chunks.get(&(x, y, z))
+	}
 }

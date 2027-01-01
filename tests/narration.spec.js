@@ -37,6 +37,8 @@ test('a fate from another player names them, quotes them, and states the real co
   const answer = pickAnswer(state.id, 'test-source', true);
 
   await injectStrike(page, strikeFor(state.id, 'test-source', answer));
+  // Counted now: on a slow machine the fate can wear off before the telling ends.
+  expect((await snapshot(page)).activeFates).toBe(1);
 
   await expect(page.locator('#cave-voice')).toHaveClass(/show/);
   const voice = page.locator('.cave-voice-text');
@@ -47,9 +49,7 @@ test('a fate from another player names them, quotes them, and states the real co
   expect(line).toContain('50% slower');
 
   await expect(page.locator('#hud-hp')).toHaveText('HP: 82');
-  const after = await snapshot(page);
-  expect(after.health).toBe(82);
-  expect(after.activeFates).toBe(1);
+  expect((await snapshot(page)).health).toBe(82);
 });
 
 test('the cave sometimes keeps the speaker to itself but still states the cost', async ({ page }) => {

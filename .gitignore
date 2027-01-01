@@ -17,3 +17,8 @@ test-results/
 playwright-report/
 blob-report/
 playwright/.cache/
+
+# release builds
+/dist/
+/desktop/node_modules/
+/desktop/.cache/

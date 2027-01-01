@@ -29,6 +29,12 @@
             background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 42%, rgba(0,0,0,0.58) 100%);
         }
 
+        /* ── Size ──────────────────────────────────────────────── */
+        /* Drawn for a 1280 by 720 window and grown to suit bigger ones. */
+        #hud, #deed-panel, #deed-toast, #cave-voice, #echoNotif, #key-hint,
+        #downed-overlay, .cutscene-copy, .cutscene-skip,
+        .fate-box, .pause-box, .start-panel { zoom: var(--ui, 1); }
+
         /* ── HUD ───────────────────────────────────────────────── */
         #hud {
             position: absolute; top: 16px; left: 16px; z-index: 5;
@@ -43,12 +49,12 @@
         }
         body:not(.playing) #hud { opacity: 0; }
         .hud-stat { font-size: 12px; letter-spacing: 0.04em; margin-bottom: 4px; color: #e6a377; }
-        #hud-room { color: #b98a6c; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 9px; }
+        #hud-room { color: #c9997a; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 9px; }
         #hud-hp { font-size: 17px; font-weight: 700; color: #ff7a4d; letter-spacing: 0.02em; }
         #hud-ore { color: #ffc76e; }
-        #hud-gear { color: #c9a58c; font-size: 10px; letter-spacing: 0.05em; margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(255, 106, 31, 0.22); }
-        #hud-ping { color: #a5826e; font-size: 10px; letter-spacing: 0.08em; }
-        #hud-msg { color: var(--bone); font-size: 11px; line-height: 1.45; max-width: 250px; margin-top: 6px; }
+        #hud-gear { color: #c9a58c; font-size: 11px; letter-spacing: 0.05em; margin-top: 7px; padding-top: 7px; border-top: 1px solid rgba(255, 106, 31, 0.22); }
+        #hud-ping { color: #b8937d; font-size: 11px; letter-spacing: 0.08em; }
+        #hud-msg { color: var(--bone); font-size: 12px; line-height: 1.45; max-width: 250px; margin-top: 6px; }
 
         #crosshair {
             position: absolute; top: 50%; left: 50%; width: 7px; height: 7px;
@@ -75,13 +81,13 @@
             transition: opacity 0.6s ease, transform 0.6s ease;
         }
         body.playing #deed-panel { opacity: 1; transform: translateY(0); }
-        .deed-eyebrow { font-family: var(--mono); font-size: 9px; letter-spacing: 0.28em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 7px; }
+        .deed-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.22em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 7px; }
         .deed-title { font-size: 17px; font-weight: 650; color: #ffe0b8; margin-bottom: 5px; }
-        .deed-line { font-family: var(--serif); font-size: 12.5px; line-height: 1.55; color: #c99b80; margin-bottom: 11px; }
+        .deed-line { font-family: var(--serif); font-size: 12.5px; line-height: 1.55; color: #d6ab91; margin-bottom: 11px; }
         .deed-meter { display: flex; align-items: center; gap: 10px; }
         .deed-bar { flex: 1; height: 4px; background: rgba(255, 106, 31, 0.16); border-radius: 2px; overflow: hidden; }
         .deed-bar-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #c94712, #ffa63d); transition: width 0.35s ease; }
-        .deed-count { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; color: #ffb37a; white-space: nowrap; }
+        .deed-count { font-family: var(--mono); font-size: 11px; letter-spacing: 0.04em; color: #ffb37a; white-space: nowrap; }
 
         /* ── Deed completed ────────────────────────────────────── */
         #deed-toast {
@@ -96,7 +102,7 @@
             text-shadow: 1px 1px 0 #000;
         }
         #deed-toast.show { opacity: 1; transform: translate(-50%, 0); }
-        .deed-toast-eyebrow { font-family: var(--mono); font-size: 9px; letter-spacing: 0.34em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 10px; }
+        .deed-toast-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 10px; }
         .deed-toast-text { font-family: var(--serif); font-size: 16px; line-height: 1.65; color: #ffe0b8; }
         .deed-toast-reward { font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: #ffb347; margin-top: 13px; }
 
@@ -115,7 +121,7 @@
             text-align: center;
         }
         .fate-eyebrow {
-            font-family: var(--mono); font-size: 9px; letter-spacing: 0.34em;
+            font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em;
             text-transform: uppercase; color: #ff8a3d; margin-bottom: 16px;
         }
         .fate-question { font-family: var(--serif); font-size: 20px; margin-bottom: 24px; line-height: 1.6; color: #ffe0b8; }
@@ -156,7 +162,7 @@
             text-shadow: 1px 1px 0 #000;
         }
         #cave-voice.show { opacity: 1; transform: translate(-50%, 0); }
-        .cave-voice-eyebrow { font-family: var(--mono); font-size: 9px; letter-spacing: 0.34em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 11px; }
+        .cave-voice-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 11px; }
         .cave-voice-text { font-family: var(--serif); font-size: 16.5px; line-height: 1.75; color: #ffe0b8; }
 
         /* ── Hurt and downed ───────────────────────────────────── */
@@ -196,16 +202,16 @@
         .cutscene-bar.bottom { bottom: 0; transform-origin: bottom; }
         body.cutscene .cutscene-bar { transform: scaleY(1); }
         .cutscene-copy {
-            position: absolute; left: 50%; bottom: 15.5vh; transform: translateX(-50%);
+            position: absolute; left: 50%; bottom: calc(15.5vh / var(--ui, 1)); transform: translateX(-50%);
             width: min(760px, 86vw); text-align: center; text-shadow: 0 2px 12px #000;
         }
         .cutscene-eyebrow {
-            font-family: var(--mono); font-size: 9px; letter-spacing: 0.36em;
+            font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em;
             text-transform: uppercase; color: #ff9a52; margin-bottom: 11px;
         }
         .cutscene-caption { font-family: var(--serif); font-size: 20px; line-height: 1.68; color: #ffe6c8; }
         .cutscene-skip {
-            position: absolute; right: 22px; bottom: 3.2vh; font-family: var(--mono);
+            position: absolute; right: 22px; bottom: calc(3.2vh / var(--ui, 1)); font-family: var(--mono);
             font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase;
             color: rgba(255, 217, 168, 0.5);
         }
@@ -216,8 +222,8 @@
         #key-hint {
             position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
             z-index: 5; pointer-events: none; font-family: var(--mono);
-            font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase;
-            color: rgba(255, 217, 168, 0.55); text-shadow: 1px 1px 0 #000;
+            font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+            color: rgba(255, 217, 168, 0.72); text-shadow: 1px 1px 0 #000;
             opacity: 0; transition: opacity 0.5s ease; white-space: nowrap;
         }
         body.playing #key-hint { opacity: 1; }
@@ -231,12 +237,12 @@
         }
         #pause.show { display: flex; }
         .pause-box {
-            width: min(520px, 94vw); padding: 30px 32px 28px;
+            width: min(520px, 94vw); max-height: calc(94vh / var(--ui, 1)); overflow-y: auto; padding: 28px 32px 26px;
             background: linear-gradient(165deg, rgba(40, 4, 0, 0.97), rgba(14, 0, 0, 0.99));
             border: 1px solid rgba(255, 106, 31, 0.45); border-radius: 5px;
             box-shadow: 0 30px 100px rgba(0,0,0,0.8);
         }
-        .pause-eyebrow { font-family: var(--mono); font-size: 9px; letter-spacing: 0.34em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 8px; }
+        .pause-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 8px; }
         .pause-title { font-family: var(--serif); font-size: 30px; color: #ffe0b8; margin: 0 0 22px; font-weight: 400; }
         #pause-resume {
             width: 100%; padding: 13px; margin-bottom: 24px;
@@ -246,19 +252,28 @@
             transition: background 0.2s ease;
         }
         #pause-resume:hover { background: #ff8a45; }
-        .setting-row {
-            display: grid; grid-template-columns: 1fr 150px; align-items: center;
-            gap: 14px; padding: 11px 0; border-top: 1px solid rgba(255, 106, 31, 0.14);
+        .pause-cave { font-family: var(--mono); font-size: 11px; color: #c9a58c; margin: -16px 0 20px; }
+        .pause-actions { display: flex; gap: 10px; margin-top: 20px; }
+        .pause-btn {
+            flex: 1; padding: 11px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+            color: #ffbc8a; background: rgba(255, 106, 31, 0.08); cursor: pointer;
+            border: 1px solid rgba(255, 106, 31, 0.36); border-radius: 3px; transition: background 0.2s ease;
         }
-        .setting-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.07em; text-transform: uppercase; color: #d8a184; }
-        .setting-value { font-family: var(--mono); font-size: 10px; color: #ffb37a; text-align: right; }
+        .pause-btn:hover { background: rgba(255, 106, 31, 0.24); color: #fff0df; }
+        .setting-note { display: block; margin-top: 4px; font-family: var(--serif); font-size: 12px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: #a88570; }
+        .setting-row {
+            display: grid; grid-template-columns: 1fr 180px; align-items: center;
+            gap: 14px; padding: 9px 0; border-top: 1px solid rgba(255, 106, 31, 0.14);
+        }
+        .setting-label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: #d8a184; }
+        .setting-value { min-width: 38px; font-family: var(--mono); font-size: 11px; color: #ffb37a; text-align: right; }
         .setting-control { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
         input[type="range"] { width: 118px; accent-color: var(--ember); cursor: pointer; }
         input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--ember); cursor: pointer; }
         .pause-controls {
             margin-top: 20px; padding-top: 17px; border-top: 1px solid rgba(255, 106, 31, 0.14);
             display: grid; grid-template-columns: 1fr 1fr; gap: 7px 18px;
-            font-family: var(--mono); font-size: 9.5px; color: #a5826e;
+            font-family: var(--mono); font-size: 10.5px; color: #b08d78;
         }
         .pause-controls span { display: flex; justify-content: space-between; gap: 10px; }
         .pause-controls b { color: #e6a377; font-weight: 600; }
@@ -270,13 +285,12 @@
             background:
                 radial-gradient(ellipse at 50% 38%, rgba(70, 8, 0, 0.55), rgba(0, 0, 0, 0.92) 70%),
                 rgba(0, 0, 0, 0.72);
-            cursor: pointer; padding: 28px; text-align: center;
+            padding: 28px; text-align: center; overflow-y: auto;
             transition: opacity 0.4s ease;
         }
-        #instructions:hover .start-enter { color: #ffe0b8; border-color: rgba(255, 106, 31, 0.8); }
         .start-panel { width: min(680px, 94vw); }
         .start-eyebrow {
-            font-family: var(--mono); font-size: 9px; letter-spacing: 0.42em;
+            font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.32em;
             text-transform: uppercase; color: #b9754e; margin-bottom: 18px;
         }
         #instructions h1 {
@@ -286,12 +300,12 @@
         }
         .start-sub {
             font-family: var(--serif); font-size: 17px; line-height: 1.6;
-            color: #d8a184; margin: 0 auto 30px; max-width: 480px;
+            color: #d8a184; margin: 0 auto 26px; max-width: 480px;
         }
         .start-controls {
             display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 9px 24px; width: min(440px, 90vw); margin: 0 auto 32px;
-            text-align: left; font-family: var(--mono); font-size: 10.5px; color: #b98a6c;
+            gap: 8px 24px; width: min(440px, 90vw); margin: 14px auto 0;
+            text-align: left; font-family: var(--mono); font-size: 11px; color: #c09173;
         }
         .start-controls span { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
         kbd {
@@ -300,29 +314,70 @@
             border-radius: 3px; background: rgba(255, 106, 31, 0.08);
             color: #ffb37a; font-family: var(--mono); font-size: 9.5px; text-align: center;
         }
-        .start-enter {
-            display: inline-block; padding: 12px 26px;
-            font-family: var(--mono); font-size: 11px; font-weight: 700;
-            letter-spacing: 0.16em; text-transform: uppercase;
-            color: #ffb37a; border: 1px solid rgba(255, 106, 31, 0.42);
-            border-radius: 3px; transition: color 0.25s ease, border-color 0.25s ease;
+        .start-fields {
+            display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+            width: min(520px, 90vw); margin: 0 auto 14px; text-align: left;
         }
+        .start-field span {
+            display: block; margin-bottom: 6px; font-family: var(--mono); font-size: 10.5px;
+            letter-spacing: 0.08em; text-transform: uppercase; color: #c08a68;
+        }
+        .start-field input {
+            width: 100%; padding: 11px 12px; font-family: var(--serif); font-size: 15px;
+            color: var(--bone); background: rgba(10, 0, 0, 0.62); outline: none;
+            border: 1px solid rgba(255, 106, 31, 0.38); border-radius: 3px;
+        }
+        .start-field input::placeholder { color: #93705a; }
+        .start-field input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255, 106, 31, 0.14); }
+        .start-actions {
+            display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+            width: min(520px, 90vw); margin: 0 auto;
+        }
+        .start-btn {
+            padding: 14px 18px; font-family: var(--mono); font-size: 12px; font-weight: 700;
+            letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; border-radius: 3px;
+            color: #ffbc8a; background: rgba(255, 106, 31, 0.1); border: 1px solid rgba(255, 106, 31, 0.5);
+            transition: background 0.2s ease, color 0.2s ease;
+        }
+        .start-btn:hover { background: rgba(255, 106, 31, 0.24); color: #fff0df; }
+        .start-btn.primary { background: var(--ember); border-color: var(--ember); color: #170500; }
+        .start-btn.primary:hover { background: #ff8a45; }
+        .start-btn:focus-visible, .pause-btn:focus-visible, #pause-resume:focus-visible, .fate-btn:focus-visible {
+            outline: 2px solid #ffe0b8; outline-offset: 2px;
+        }
+        .start-btn:disabled { opacity: 0.45; cursor: default; }
+        .start-status {
+            min-height: 22px; margin: 16px auto 8px; font-family: var(--serif);
+            font-size: 15px; line-height: 1.5; color: #ffcf9e;
+        }
+        body.entering .start-status { animation: breathe 2.4s ease-in-out infinite; }
+        @keyframes breathe { 50% { opacity: 0.55; } }
+        #start-go { margin-bottom: 14px; }
+        [hidden] { display: none !important; }
         .start-foot {
-            margin-top: 17px; font-family: var(--mono); font-size: 9px;
-            letter-spacing: 0.14em; color: #7d5c4a; text-transform: uppercase;
+            margin-top: 20px; font-family: var(--mono); font-size: 10px;
+            letter-spacing: 0.12em; color: #a07a63; text-transform: uppercase;
         }
         body.playing #instructions { display: none; }
+        @media (max-height: 720px) {
+            .pause-box { padding: 20px 28px 18px; }
+            .pause-title { font-size: 25px; margin-bottom: 18px; }
+            #pause-resume { padding: 11px; margin-bottom: 14px; }
+            .setting-row { padding: 6px 0; }
+            .pause-controls { display: none; }
+            .pause-actions { margin-top: 14px; }
+        }
         @media (max-width: 620px) {
             #deed-panel { display: none; }
-            .start-controls { grid-template-columns: 1fr; }
+            .start-controls, .start-fields, .start-actions { grid-template-columns: 1fr; }
         }
     </style>
-    <link rel="preconnect" href="https://unpkg.com" crossorigin>
+    <meta name="description" content="Answer the cave. What you say becomes weight, light, speed and stone for whoever is down there with you.">
     <script type="importmap">
         {
             "imports": {
-                "three": "https://unpkg.com/three@0.169.0/build/three.module.min.js",
-                "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+                "three": "./vendor/three/three.module.min.js",
+                "three/addons/": "./vendor/three/addons/"
             }
         }
     </script>
@@ -331,10 +386,10 @@
     <div id="ambience"></div>
 
     <div id="hud">
-        <div class="hud-stat" id="hud-room">Connecting to the cave</div>
+        <div class="hud-stat" id="hud-room"></div>
         <div class="hud-stat" id="hud-hp">HP: 100</div>
         <div class="hud-stat" id="hud-ore">Ore: 0</div>
-        <div class="hud-stat" id="hud-gear">Gear: bare hands</div>
+        <div class="hud-stat" id="hud-gear">Gear: a worn pick</div>
         <div class="hud-stat" id="hud-ping">Crew: 1</div>
         <div class="hud-stat" id="hud-msg"></div>
     </div>
@@ -395,6 +450,7 @@
         <div class="pause-box">
             <div class="pause-eyebrow">The cave waits</div>
             <h2 class="pause-title">Paused</h2>
+            <div class="pause-cave" id="pause-cave"></div>
             <button id="pause-resume">Return to the cave</button>
 
             <div class="setting-row">
@@ -412,10 +468,32 @@
                 </div>
             </div>
             <div class="setting-row">
-                <span class="setting-label">Invert vertical look</span>
+                <label class="setting-label" for="set-invert">Invert vertical look</label>
                 <div class="setting-control">
                     <input id="set-invert" type="checkbox">
                 </div>
+            </div>
+
+            <div class="setting-row">
+                <label class="setting-label" for="set-volume">Sound</label>
+                <div class="setting-control">
+                    <input id="set-volume" type="range" min="0" max="1" step="0.05" value="0.8">
+                    <span class="setting-value" id="set-volume-val">80%</span>
+                </div>
+            </div>
+            <div class="setting-row">
+                <label class="setting-label" for="set-voice">The cave speaks aloud</label>
+                <div class="setting-control"><input id="set-voice" type="checkbox"></div>
+            </div>
+            <div class="setting-row">
+                <label class="setting-label" for="set-calm">Less shaking and flicker</label>
+                <div class="setting-control"><input id="set-calm" type="checkbox"></div>
+            </div>
+            <div class="setting-row">
+                <label class="setting-label" for="set-narrator">Living narrator
+                    <small class="setting-note"><span id="narrator-note"></span>. Built with Llama.</small>
+                </label>
+                <div class="setting-control"><input id="set-narrator" type="checkbox"></div>
             </div>
 
             <div class="pause-controls">
@@ -426,6 +504,10 @@
                 <span><b>Mine</b> Left mouse</span>
                 <span><b>Menu</b> Esc</span>
             </div>
+            <div class="pause-actions">
+                <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
+                <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
+            </div>
         </div>
     </div>
 
@@ -434,6 +516,18 @@
             <div class="start-eyebrow">A cave that remembers</div>
             <h1>FATEBINDER</h1>
             <p class="start-sub">Answer the cave. What you say becomes weight, light, speed and stone for whoever is down here with you.</p>
+            <div class="start-fields">
+                <label class="start-field"><span>Your name</span>
+                    <input id="start-name" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Any name will do"></label>
+                <label class="start-field"><span>Cave name</span>
+                    <input id="start-cave" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Empty for the open cave"></label>
+            </div>
+            <div class="start-actions">
+                <button class="start-btn primary" id="start-solo" type="button">Enter alone</button>
+                <button class="start-btn" id="start-crew" type="button">Enter with others</button>
+            </div>
+            <div class="start-status" id="start-status" role="status"></div>
+            <button class="start-btn primary" id="start-go" type="button" hidden>Step inside</button>
             <div class="start-controls">
                 <span><b>Move</b><kbd>W A S D</kbd></span>
                 <span><b>Look</b><kbd>Mouse</kbd></span>
@@ -442,8 +536,7 @@
                 <span><b>Sprint</b><kbd>Shift</kbd></span>
                 <span><b>Crouch</b><kbd>C</kbd></span>
             </div>
-            <div class="start-enter">Click to enter</div>
-            <div class="start-foot">Headphones recommended · Esc for settings</div>
+            <div class="start-foot">Friends who type the same cave name meet in the same cave</div>
         </div>
     </div>
 

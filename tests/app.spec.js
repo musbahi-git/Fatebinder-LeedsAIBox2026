@@ -8,18 +8,25 @@ test('the cave loads, connects, and shows the first task without errors', async 
   });
   page.on('pageerror', (err) => errors.push(`page: ${err.message}`));
 
+  const sockets = [];
+  page.on('websocket', (socket) => sockets.push(socket.url()));
+
   await page.goto(`/?e2e=${Date.now()}`);
   await expect(page).toHaveTitle(/Fatebinder/);
-  await expect(page.locator('#hud-room')).toContainText('Room: test', { timeout: 30_000 });
   await page.waitForFunction(() => window.__fatebinder, null, { timeout: 30_000 });
+  await expect(page.locator('#instructions')).toContainText('Sprint');
+  await expect(page.locator('#instructions')).toContainText('Crouch');
+  await expect(page.locator('#instructions')).toContainText('Left click');
+  // An open tab must not wake a sleeping server.
+  expect(sockets).toEqual([]);
 
+  await enterGame(page);
+  expect(sockets.length).toBe(1);
+  await expect(page.locator('#hud-room')).toHaveText('Alone');
   await expect(page.locator('#hud-hp')).toHaveText('HP: 100');
   await expect(page.locator('#hud-ore')).toHaveText('Ore: 0');
   await expect(page.locator('#deed-panel')).toContainText('Break ten blocks');
   await expect(page.locator('.deed-count')).toHaveText('0 / 10 blocks');
-  await expect(page.locator('#instructions')).toContainText('Sprint');
-  await expect(page.locator('#instructions')).toContainText('Crouch');
-  await expect(page.locator('#instructions')).toContainText('Left click');
 
   expect(errors).toEqual([]);
 });
@@ -53,18 +60,31 @@ test('walking accelerates and moves the body through the cave', async ({ page })
 
 test('jumping leaves the floor and the body rises', async ({ page }) => {
   await enterGame(page);
-  const before = (await snapshot(page)).body;
-  expect(before.onGround).toBe(true);
-
-  await page.keyboard.down('Space');
+  const settled = async () => {
+    const { body } = await snapshot(page);
+    return body.onGround && Math.abs(body.vy) < 0.01 ? body.y : null;
+  };
+  let floor = null;
   await expect.poll(async () => {
-    const body = (await snapshot(page)).body;
-    return body.y > before.y + 0.03 || body.vy > 0.5 || !body.onGround;
-  }, { timeout: 10_000 }).toBe(true);
-  await page.keyboard.up('Space');
+    const before = floor;
+    floor = await settled();
+    return floor !== null && floor === before;
+  }).toBe(true);
 
-  const airborne = (await snapshot(page)).body;
-  expect(airborne.y).toBeGreaterThan(before.y);
+  // Watched from inside the page, so a slow check cannot miss the top of it.
+  const highest = page.evaluate((target) => new Promise((resolve) => {
+    let top = -Infinity;
+    const end = performance.now() + 15_000;
+    const watch = () => {
+      top = Math.max(top, window.__fatebinder.snapshot().body.y);
+      if (top > target || performance.now() > end) resolve(top);
+      else requestAnimationFrame(watch);
+    };
+    watch();
+  }), floor + 0.5);
+  await page.keyboard.down('Space');
+  expect(await highest).toBeGreaterThan(floor + 0.5);
+  await page.keyboard.up('Space');
 });
 
 test('mining a block advances the cave task', async ({ page }) => {
@@ -84,7 +104,6 @@ test('mining a block advances the cave task', async ({ page }) => {
 });
 
 test('the pause menu holds settings that survive a reload', async ({ page }) => {
-  test.setTimeout(180_000);
   await enterGame(page);
   await page.evaluate(() => document.exitPointerLock());
   await expect(page.locator('#pause')).toBeVisible();
@@ -122,7 +141,6 @@ test('holding the mouse keeps the pick working', async ({ page }) => {
 });
 
 test('a large fate stages a cutscene and gives the view back', async ({ page }) => {
-  test.setTimeout(180_000);
   await enterGame(page);
   const state = await snapshot(page);
   expect(state.models.pickaxeVisible).toBe(true);
@@ -174,4 +192,11 @@ test('a large fate stages a cutscene and gives the view back', async ({ page }) 
   expect(after.cutscene).toBe(null);
   expect(after.models.selfVisible).toBe(false);
   await page.waitForFunction(() => window.__fatebinder.snapshot().models.pickaxeVisible, null, { timeout: 10_000 });
+});
+
+test('a browser with no 3D says so instead of showing nothing', async ({ page }) => {
+  await page.addInitScript(() => { HTMLCanvasElement.prototype.getContext = () => null; });
+  await page.goto('/');
+  await expect(page.locator('#start-status')).toContainText('hardware acceleration');
+  await expect(page.locator('#start-solo')).toBeDisabled();
 });

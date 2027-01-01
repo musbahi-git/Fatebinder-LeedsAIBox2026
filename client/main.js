@@ -18,21 +18,29 @@ import { readAnswer } from '../fate/reading.js';
 import {
   narrate, witnessNarration, hiddenNarration, shouldTellSource,
 } from '../fate/voice.js';
-import { warmNarrator, takeCaveLine, narratorStatus } from '../fate/narrator.js';
+import { warmNarrator, stopNarrator, takeCaveLine, narratorStatus } from '../fate/narrator.js';
 import {
   createMinerModel, animateMiner, createPickaxe, animatePickaxe, swingPickaxe, disposeModel,
 } from './models.js';
+import { createVoxelMaterials, blockShade } from './blocks.js';
 import { cutsceneFor } from '../fate/cutscenes.js';
+import {
+  unlockAudio, setVolume, setVoiceEnabled, playSound, startAmbience, stopAmbience,
+  setHeartbeat, speakCave, hushCave, audioStatus,
+} from './audio.js';
+import {
+  PUBLIC_CAVE, cleanCaveName, cleanPlayerName, randomPlayerName, soloRoom, roomLabel, retryDelay,
+} from './session.js';
 
 const CFG = window.FATEBINDER_CONFIG ?? {};
 
 // ─────────────────────────────────────────────────────────────
 //  GLOBAL STATE
 // ─────────────────────────────────────────────────────────────
-const ROOM_ID = 'test';
 let ws             = null;
+let session        = null;   // { mode, room, url } for the cave we are in, or heading to
 let myId           = null;
-let myName         = 'Miner_' + Math.floor(Math.random() * 1000);
+let myName         = randomPlayerName();
 let otherPlayers   = {};
 const otherVoices  = {};   // the last thing each teammate said to the cave
 let chunks         = {};
@@ -71,7 +79,22 @@ const cineLight = new THREE.PointLight(0xffd9b0, 0, 22, 1.3);
 cineLight.position.set(0.95, 1.15, 0.05);
 cineCamera.add(cineLight);
 scene.add(cineCamera);
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+
+function openRenderer() {
+  try {
+    return new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  } catch (error) {
+    // Nothing below can run without it, so say what is wrong before stopping.
+    for (const id of ['start-solo', 'start-crew']) document.getElementById(id).disabled = true;
+    document.getElementById('start-status').textContent =
+      'The cave cannot be drawn here. Turn on hardware acceleration in your browser settings, or update your graphics driver, then try again.';
+    throw error;
+  }
+}
+
+const renderer = openRenderer();
+// Sharp on a dense screen, without asking a laptop to fill every last pixel.
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
@@ -108,7 +131,20 @@ scene.add(camera);
 //  missing values fall back to the defaults rather than breaking the controls.
 // ─────────────────────────────────────────────────────────────
 const SETTINGS_KEY = 'fatebinder.settings.v1';
-const DEFAULT_SETTINGS = { sensitivity: 1, fov: 75, invertY: false };
+const DEFAULT_SETTINGS = {
+  sensitivity: 1,
+  fov: 75,
+  invertY: false,
+  volume: 0.8,
+  voice: true,
+  // Softer shaking, flicker and roll for anyone those make ill.
+  calm: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true,
+  // The cave's self-written lines need a large one-off download. A packaged
+  // build leaves that to the player; the hosted page starts it by itself.
+  narrator: CFG.NARRATOR_DEFAULT !== false,
+  name: '',
+  cave: '',
+};
 
 function clampNumber(value, lo, hi, fallback) {
   const n = Number(value);
@@ -123,6 +159,12 @@ function loadSettings() {
       sensitivity: clampNumber(raw.sensitivity, 0.35, 2.2, DEFAULT_SETTINGS.sensitivity),
       fov: clampNumber(raw.fov, 65, 100, DEFAULT_SETTINGS.fov),
       invertY: raw.invertY === true,
+      volume: clampNumber(raw.volume, 0, 1, DEFAULT_SETTINGS.volume),
+      voice: typeof raw.voice === 'boolean' ? raw.voice : DEFAULT_SETTINGS.voice,
+      calm: typeof raw.calm === 'boolean' ? raw.calm : DEFAULT_SETTINGS.calm,
+      narrator: typeof raw.narrator === 'boolean' ? raw.narrator : DEFAULT_SETTINGS.narrator,
+      name: cleanPlayerName(raw.name),
+      cave: cleanCaveName(raw.cave),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -140,6 +182,8 @@ const instructions = document.getElementById('instructions');
 const pausePanel = document.getElementById('pause');
 let hasStarted = false;
 let resumeAfterDilemma = false;
+setVolume(settings.volume);
+setVoiceEnabled(settings.voice);
 
 // Look is handled here rather than by PointerLockControls so sensitivity and
 // inverted pitch are independent, and so a fate can turn the view inside out
@@ -171,6 +215,12 @@ function syncSettingsUI() {
   if (fov) fov.value = String(settings.fov);
   if (fovVal) fovVal.textContent = `${Math.round(settings.fov)}°`;
   if (invert) invert.checked = settings.invertY;
+  const vol = document.getElementById('set-volume');
+  if (vol) vol.value = String(settings.volume);
+  document.getElementById('set-volume-val').textContent = `${Math.round(settings.volume * 100)}%`;
+  document.getElementById('set-voice').checked = settings.voice;
+  document.getElementById('set-calm').checked = settings.calm;
+  document.getElementById('set-narrator').checked = settings.narrator;
 }
 
 document.getElementById('set-sens')?.addEventListener('input', (e) => {
@@ -188,21 +238,146 @@ document.getElementById('set-invert')?.addEventListener('change', (e) => {
   settings.invertY = e.target.checked;
   saveSettings();
 });
-document.getElementById('pause-resume')?.addEventListener('click', () => controls.lock());
-
-instructions.addEventListener('click', () => {
-  if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
-  hasStarted = true;
-  controls.lock();
-  // The cave's voice writes itself in the background from here. The game is
-  // already playable; narration falls back to the written voice until a line
-  // is ready, and keeps falling back if the download never finishes.
-  warmNarrator();
+document.getElementById('set-volume').addEventListener('input', (e) => {
+  settings.volume = clampNumber(e.target.value, 0, 1, DEFAULT_SETTINGS.volume);
+  setVolume(settings.volume);
+  saveSettings();
+  syncSettingsUI();
 });
+document.getElementById('set-volume').addEventListener('change', () => playSound('ore'));
+document.getElementById('set-voice').addEventListener('change', (e) => {
+  settings.voice = e.target.checked;
+  setVoiceEnabled(settings.voice);
+  saveSettings();
+});
+document.getElementById('set-calm').addEventListener('change', (e) => {
+  settings.calm = e.target.checked;
+  saveSettings();
+  recomputeFates();
+});
+document.getElementById('set-narrator').addEventListener('change', (e) => {
+  settings.narrator = e.target.checked;
+  saveSettings();
+  if (settings.narrator) warmNarrator(); else stopNarrator();
+  refreshNarratorNote();
+});
+document.getElementById('pause-resume').addEventListener('click', () => controls.lock());
+document.getElementById('pause-leave').addEventListener('click', () => leaveCave());
+const quitButton = document.getElementById('pause-quit');
+quitButton.hidden = CFG.DESKTOP !== true;
+quitButton.addEventListener('click', () => window.close());
+
+// What the optional download is doing, in the one place it can be turned on.
+function refreshNarratorNote() {
+  const note = document.getElementById('narrator-note');
+  const status = narratorStatus();
+  const size = `${(status.downloadBytes / 1e9).toFixed(1)} GB`;
+  note.textContent = {
+    loading: status.progress > 0 ? `Downloading, ${Math.round(status.progress * 100)}% of ${size}` : 'Starting',
+    ready: 'Ready. The cave is writing its own lines',
+    failed: 'Could not load here. The written voice carries on',
+  }[status.state] ?? `The cave writes its own lines. Downloads ${size} once`;
+}
+setInterval(() => { if (pausePanel.classList.contains('show')) refreshNarratorNote(); }, 1000);
+
+// ─────────────────────────────────────────────────────────────
+//  THE WAY IN
+//  Nothing is contacted until somebody chooses a cave. A hosted server sleeps
+//  when it is empty and can take a minute to wake, so the start screen says so
+//  and lets the player in the moment the rock has arrived.
+// ─────────────────────────────────────────────────────────────
+const startName = document.getElementById('start-name');
+const startCave = document.getElementById('start-cave');
+const startStatus = document.getElementById('start-status');
+const startButtons = [document.getElementById('start-solo'), document.getElementById('start-crew')];
+const startGo = document.getElementById('start-go');
+let entering = false;
+let enteringSince = 0;
+startName.value = settings.name;
+startCave.value = settings.cave;
+if (window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) {
+  startStatus.textContent = 'This cave needs a mouse and a keyboard.';
+}
+
+function setEntering(on, message = '') {
+  entering = on;
+  document.body.classList.toggle('entering', on);
+  for (const button of startButtons) button.disabled = on;
+  startStatus.textContent = message;
+}
+
+function enterCave(mode) {
+  if (entering) return;
+  unlockAudio();
+  settings.name = cleanPlayerName(startName.value);
+  settings.cave = cleanCaveName(startCave.value);
+  saveSettings();
+  myName = settings.name || myName;
+
+  const alone = mode === 'solo';
+  session = {
+    mode,
+    room: alone ? soloRoom() : (settings.cave || PUBLIC_CAVE),
+    url: (alone && CFG.SOLO_WS_URL) || CFG.WS_URL || defaultServerUrl(),
+  };
+  startGo.hidden = true;
+  enteringSince = performance.now();
+  setEntering(true, 'Opening the cave.');
+  // Started here so the first answer is read properly, not by keyword, and so
+  // the moment it takes to unpack is hidden behind the opening cave. Browser
+  // tests start many fresh caves, and need not download it for each of them.
+  if (!new URLSearchParams(window.location.search).has('e2e')) warmModel();
+  resetRun();
+  retries = 0;
+  connect();
+}
+
+// Called from the render loop once there is ground to stand on.
+function caveIsReady() {
+  setEntering(false);
+  hasStarted = true;
+  // Browsers only hand over the mouse shortly after a click. If waking the
+  // server took longer than that, ask for one more.
+  if (navigator.userActivation?.isActive !== false) controls.lock();
+  setTimeout(() => {
+    if (controls.isLocked || !session || pausePanel.classList.contains('show')) return;
+    startStatus.textContent = 'The cave is open.';
+    startGo.hidden = false;
+    startGo.focus();
+  }, 400);
+}
+
+function leaveCave() {
+  session = null;
+  hasStarted = false;
+  const socket = ws;
+  ws = null;
+  socket?.close();
+  resetRun();
+  stopAmbience();
+  pausePanel.classList.remove('show');
+  startGo.hidden = true;
+  setEntering(false);
+  instructions.style.display = 'flex';
+}
+
+startButtons[0].addEventListener('click', () => enterCave('solo'));
+startButtons[1].addEventListener('click', () => enterCave('crew'));
+startGo.addEventListener('click', () => { unlockAudio(); controls.lock(); });
+startName.addEventListener('keydown', (e) => { if (e.key === 'Enter') enterCave('solo'); });
+startCave.addEventListener('keydown', (e) => { if (e.key === 'Enter') enterCave('crew'); });
+
 controls.addEventListener('lock', () => {
   instructions.style.display = 'none';
   pausePanel.classList.remove('show');
   document.body.classList.add('playing');
+  startGo.hidden = true;
+  if (pickaxe) pickaxe.visible = spawned && !cutsceneActive;
+  startStatus.textContent = '';
+  startAmbience();
+  // The cave's own lines are written in the background from here. The game is
+  // already playable and the authored voice speaks until one is ready.
+  if (settings.narrator) warmNarrator();
 });
 controls.addEventListener('unlock', () => {
   document.body.classList.remove('playing');
@@ -216,9 +391,12 @@ controls.addEventListener('unlock', () => {
     pausePanel.classList.remove('show');
     return;
   }
+  clearHeldInput();
   if (hasStarted) {
     instructions.style.display = 'none';
     pausePanel.classList.add('show');
+    refreshNarratorNote();
+    document.getElementById('pause-cave').textContent = session ? roomLabel(session) : '';
     document.getElementById('pause-resume')?.focus();
   } else {
     instructions.style.display = 'flex';
@@ -234,12 +412,8 @@ syncSettingsUI();
 const voxelGeometry = new THREE.BoxGeometry(1, 1, 1);
 const voxelDummy = new THREE.Object3D();
 // The server owns the world. 0 = empty, 1 = wall, 2 = ore, 3 = gem.
-const VOXEL_MATERIALS = [
-  null,
-  new THREE.MeshLambertMaterial({ color: 0xcc4400 }),
-  new THREE.MeshLambertMaterial({ color: 0xffc23d, emissive: 0x8a5200 }),
-  new THREE.MeshLambertMaterial({ color: 0x4fe3ff, emissive: 0x0a4a55 }),
-];
+const VOXEL_MATERIALS = createVoxelMaterials();
+const voxelTone = new THREE.Color();
 const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
 const voxelVisible = new Uint8Array(CHUNK_VOLUME);
 
@@ -322,6 +496,10 @@ class Chunk {
             this.cz * CHUNK_SIZE + z,
           );
           voxelDummy.updateMatrix();
+          // No two neighbours are quite the same stone, so a wall reads as
+          // blocks you could take out rather than one flat sheet.
+          voxelTone.setScalar(blockShade(voxelDummy.position.x, voxelDummy.position.y, voxelDummy.position.z));
+          built[t - 1].setColorAt(placed[t - 1], voxelTone);
           built[t - 1].setMatrixAt(placed[t - 1]++, voxelDummy.matrix);
         }
       }
@@ -373,6 +551,48 @@ function updateWorld(force = false) {
   }
 }
 
+function clearChunks() {
+  for (const key in chunks) {
+    for (const m of chunks[key].meshes) { scene.remove(m); m.dispose(); }
+  }
+  chunks = {};
+  worldCx = worldCy = worldCz = NaN;
+}
+
+function clearCrew() {
+  for (const uuid in otherPlayers) {
+    scene.remove(otherPlayers[uuid].mesh);
+    disposeModel(otherPlayers[uuid].mesh);
+  }
+  otherPlayers = {};
+}
+
+// Back to a worn pick and an untouched cave.
+function resetRun() {
+  clearChunks();
+  clearCrew();
+  for (const key in otherVoices) delete otherVoices[key];
+  myId = null;
+  spawned = false;
+  spawnY = null;
+  body = createBodyState();
+  camera.position.set(0, 0, 0);
+  oreCount = 0;
+  hudOreEl.textContent = 'Ore: 0';
+  deedProgress = createProgress();
+  activeFates.clear();
+  pendingFateQuestion = pendingFateChoices = null;
+  moralHistory = [];
+  fateChronicle = [];
+  caveVoiceQueue.length = 0;
+  hushCave();
+  clearHeldInput();
+  setHealth(100);
+  lastServerHealth = 100;
+  refreshDeedPanel();
+  applyGear();
+}
+
 // ─────────────────────────────────────────────────────────────
 //  INPUT
 // ─────────────────────────────────────────────────────────────
@@ -418,29 +638,39 @@ document.addEventListener('keyup', e => {
 //  WEBSOCKET + MESSAGE DISPATCHER
 // ─────────────────────────────────────────────────────────────
 let retries = 0;
-let hasConnected = false;
+let lastServerHealth = 100;
 let lastMoveX = NaN, lastMoveY = NaN, lastMoveZ = NaN;
-const RETRY_DELAYS = [2000, 4000, 8000, 15000, 30000];
+
+// The game server listens on port 4000. Match the page's protocol: an https
+// page needs wss, a plain http page needs ws. Set WS_URL in client/config.js
+// to point somewhere else entirely.
+function defaultServerUrl() {
+  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${window.location.hostname}:4000`;
+}
 
 function connect() {
-  // The game server listens on port 4000. Match the page's protocol: an https
-  // page needs wss, a plain http page needs ws. Set WS_URL in client/config.js
-  // to point somewhere else entirely.
-  const wsHost   = window.location.hostname;
-  const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsUrl    = CFG.WS_URL || `${wsScheme}://${wsHost}:4000`;
-  ws = new WebSocket(wsUrl);
+  if (!session) return;
+  const target = session;
+  const socket = new WebSocket(target.url);
+  if (ws) { ws.onclose = null; ws.close(); }
+  ws = socket;
 
   ws.onopen = () => {
-    hasConnected = true;
+    if (ws !== socket) return;
     retries = 0;
-    document.getElementById('hud-room').innerText = `Room: ${ROOM_ID}`;
-    ws.send(JSON.stringify({ Join: { room_id: ROOM_ID, name: myName } }));
+    document.getElementById('hud-room').innerText = roomLabel(target);
+    ws.send(JSON.stringify({ Join: { room_id: target.room, name: myName } }));
     lastMoveX = lastMoveY = lastMoveZ = NaN;
+    // The room may have changed or closed over while we were away.
+    clearChunks();
+    clearCrew();
+    caveOpenedAt = performance.now();
     updateWorld(true);
   };
 
   ws.onmessage = (event) => {
+    if (ws !== socket) return;
     const msg = JSON.parse(event.data);
 
     // ── FatePrompt ──────────────────────────────────────────────
@@ -469,13 +699,7 @@ function connect() {
       return;
     }
 
-    // ── FateResult ─────────────────────────────────────────────
-    if (msg.FateResult) {
-      const { effect } = msg.FateResult;
-      return;
-    }
-
-    // ── ResolvedFate (full AI resolution) ──────────────────────
+    // ── ResolvedFate (the whole story, for the chronicle) ──────
     if (msg.ResolvedFate) {
       const rf = msg.ResolvedFate;
       // The consequence itself arrives as a FateStrike, which carries the
@@ -527,6 +751,12 @@ function connect() {
             oreCount = nextOre;
             recordDeedEvent({ type: 'ore', value: oreCount });
             hudOreEl.textContent = `Ore: ${oreCount}`;
+          }
+          // Only follow the server when its own number moves, so a change that
+          // is already on screen is never played twice.
+          if (pData.health !== undefined && pData.health !== lastServerHealth) {
+            lastServerHealth = pData.health;
+            if (pData.health !== health) setHealth(pData.health);
           }
           continue;
         }
@@ -585,6 +815,8 @@ function connect() {
     if (msg.Welcome) {
       myId = msg.Welcome.id;
       body = createBodyState();
+      lastServerHealth = 100;
+      setHealth(100);
       spawned = false;
       return;
     }
@@ -611,26 +843,29 @@ function connect() {
   };
 
   ws.onclose = () => {
+    if (ws !== socket || session !== target) return;
     // A hosted server sleeps when nobody is using it, and every reconnection
-    // wakes it again. So only retry while somebody is actually playing, or on
-    // the first load where a cold start looks exactly like a failure.
-    const worthRetrying = controls.isLocked || !hasConnected;
-    if (!worthRetrying || retries >= RETRY_DELAYS.length) {
-      document.getElementById('hud-room').innerText = 'Disconnected. Click to rejoin.';
+    // wakes it again. So only keep trying while somebody is waiting to get in
+    // or is actually playing.
+    const waiting = entering || controls.isLocked;
+    const delay = waiting ? retryDelay(retries) : null;
+    if (delay === null) {
+      document.getElementById('hud-room').innerText = 'Disconnected';
+      if (entering) setEntering(false, 'The cave is not answering. Try again in a moment.');
       return;
     }
-    document.getElementById('hud-room').innerText = 'Disconnected. Retrying…';
-    setTimeout(connect, RETRY_DELAYS[retries++]);
+    retries += 1;
+    document.getElementById('hud-room').innerText = 'Reconnecting';
+    setTimeout(() => { if (session === target && ws === socket) connect(); }, delay);
   };
 }
-
-connect();
 
 // ─────────────────────────────────────────────────────────────
 //  FATE MODAL
 // ─────────────────────────────────────────────────────────────
 function showFateModal(question, choices) {
   dilemmaActive = true;
+  playSound('ask');
   miningHeld = false;
   // The mouse has to come back to answer. Remember whether the player was in
   // the cave so the pointer can be returned the moment they submit.
@@ -650,7 +885,9 @@ function showFateModal(question, choices) {
     btn.className = 'fate-btn';
     btn.textContent = choice;
     btn.addEventListener('click', () => {
-      document.getElementById('fate-answer').value = choice;
+      const answerEl = document.getElementById('fate-answer');
+      answerEl.value = choice;
+      answerEl.focus();
     });
     choicesEl.appendChild(btn);
   }
@@ -664,6 +901,15 @@ function showFateModal(question, choices) {
 // script module runs before the DOM is fully painted.
 document.getElementById('fate-answer').addEventListener('input', (e) => {
   e.target.placeholder = 'Answer in your own words...';
+});
+
+// Enter answers, Shift and Enter starts a new line.
+document.getElementById('fate-answer').addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    document.getElementById('fate-submit').click();
+  }
 });
 
 document.getElementById('fate-submit').addEventListener('click', async () => {
@@ -698,7 +944,7 @@ function hudLog(text) {
 }
 
 function sourceQuestion(msg) {
-  return msg?.source_question || msg?.next_question || '(AI next)';
+  return msg?.source_question || msg?.next_question || '';
 }
 
 function clampHealth(value) {
@@ -706,7 +952,9 @@ function clampHealth(value) {
 }
 
 function setHealth(value) {
+  const before = health;
   health = clampHealth(value);
+  if (before <= 0 && health > 0 && spawned) playSound('rise');
   const hpEl = document.getElementById('hud-hp');
   if (hpEl) hpEl.innerText = `HP: ${health}`;
   if (health <= 0) downedUntil = performance.now() + 4600;
@@ -721,6 +969,7 @@ function updateCondition() {
     bleed.style.opacity = String(Math.min(0.72, hurt * 0.85));
   }
   document.body.classList.toggle('downed', health <= 0);
+  setHeartbeat(health < 35 && Boolean(session));
 }
 
 function queueCaveVoice(text) {
@@ -740,12 +989,22 @@ function pumpCaveVoice() {
   textEl.textContent = text;
   card.classList.add('show');
   clearTimeout(caveVoiceTimer);
-  const dwell = Math.min(15000, 5600 + text.length * 28);
-  caveVoiceTimer = setTimeout(() => {
+  const close = () => {
+    clearTimeout(caveVoiceTimer);
     card.classList.remove('show');
     caveVoiceBusy = false;
     if (caveVoiceQueue.length) setTimeout(pumpCaveVoice, 420);
-  }, dwell);
+  };
+  const reading = Math.min(15000, 5600 + text.length * 28);
+  const shownAt = performance.now();
+  caveVoiceTimer = setTimeout(close, 45000);
+  speakCave(text).then((spoken) => {
+    if (!caveVoiceBusy || textEl.textContent !== text) return;
+    // Spoken lines stay until the voice is done; silent ones get reading time.
+    const shown = performance.now() - shownAt;
+    clearTimeout(caveVoiceTimer);
+    caveVoiceTimer = setTimeout(close, spoken ? Math.max(1400, 4200 - shown) : Math.max(0, reading - shown));
+  });
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -901,6 +1160,7 @@ function handleFateStrike(strike) {
   applyFateStrike(strike);
 
   const hpDelta = Number(strike.hp_delta) || 0;
+  playSound(hpDelta < 0 ? 'wound' : hpDelta > 0 ? 'mercy' : 'fate');
   const oreMultiplier = Number.isFinite(Number(strike.ore_multiplier))
     ? Number(strike.ore_multiplier) : 1;
   let healthAfter = health;
@@ -1037,7 +1297,7 @@ function applyGear() {
   refreshOreGlow();
   const names = rewardNames(deedProgress);
   const el = document.getElementById('hud-gear');
-  if (el) el.innerText = `Gear: ${names.length ? names[names.length - 1] : 'bare hands'}`;
+  if (el) el.innerText = `Gear: ${names.length ? names[names.length - 1] : 'a worn pick'}`;
 
   // Swap the model in your hands for the pick the new gear describes.
   if (pickaxe) {
@@ -1056,6 +1316,7 @@ function recordDeedEvent(event) {
   refreshDeedPanel();
   if (completed.length === 0) return;
 
+  playSound('deed');
   for (const deed of completed) {
     hudLog(`The cave marks it done: ${deed.title.toLowerCase()}.`);
     showDeedToast(deed);
@@ -1168,6 +1429,7 @@ setInterval(() => {
 //  MINING
 // ─────────────────────────────────────────────────────────────
 const raycaster = new THREE.Raycaster();
+const CROSSHAIR = new THREE.Vector2(0, 0);
 const particles = [];
 
 const MINE_COLOURS = { rock: 0xcc4400, ore: 0xffc23d, gem: 0x63e6ff };
@@ -1212,7 +1474,9 @@ let mineCooldown = 0;
 // enough. Returns true when a block actually came away.
 function mineAtCrosshair() {
   if (!controls.isLocked || dilemmaActive || cutsceneActive) return false;
-  raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+  // The view may have turned since the last frame was drawn.
+  camera.updateMatrixWorld();
+  raycaster.setFromCamera(CROSSHAIR, camera);
   let bestDst = Infinity, best = null, bestChunk = null;
   for (const key in chunks) {
     for (const mesh of chunks[key].meshes) {
@@ -1234,6 +1498,7 @@ function mineAtCrosshair() {
   if (!bestChunk.removeVoxel(lx, ly, lz)) return false;
 
   const kind = blockType === 3 ? 'gem' : blockType === 2 ? 'ore' : 'rock';
+  playSound(kind);
   recordDeedEvent({ type: 'mine', block: kind });
   createMineParticles(new THREE.Vector3(gx, gy, gz), kind);
   swingPickaxe(pickaxe);
@@ -1272,12 +1537,14 @@ const rightVec      = new THREE.Vector3();
 const PLAYER_RADIUS = 0.35;
 const EYE_HEIGHT    = 1.6;
 let spawned         = false;
+let caveOpenedAt    = 0;
 let aimClock        = 0;
 let body            = createBodyState();
 let viewBob         = 0;
 let viewBobX        = 0;
 let viewBobY        = 0;
 let viewLean        = 0;
+let strideGround    = 0;
 let landingDip      = 0;
 let viewShake       = 0;
 let caveVoiceTimer  = null;
@@ -1311,8 +1578,12 @@ function chunkLoadedAt(x, y, z) {
 // wedged in a pocket of rock. Waits for a decent slice of terrain first, so a
 // few early chunks cannot decide where a player begins.
 function findSpawn() {
-  const loaded = Object.values(chunks).filter(c => c.loaded);
-  if (loaded.length < 12) return null;
+  const all = Object.values(chunks);
+  const loaded = all.filter(c => c.loaded);
+  // Wait for the whole neighbourhood so the choice does not depend on which
+  // chunk arrived first, but not forever if one of them is lost.
+  const patience = performance.now() - caveOpenedAt < 5000;
+  if (loaded.length < (patience ? Math.max(12, all.length) : 12)) return null;
 
   const floors = [];
   for (const c of loaded) {
@@ -1328,8 +1599,8 @@ function findSpawn() {
   floors.sort((a, b) => a[3] - b[3]);
   const fallback = [floors[0][0], floors[0][1] + 2.1, floors[0][2]];
 
-  let best = null, bestScore = -1;
-  for (const [wx, wy, wz] of floors.slice(0, 24)) {
+  let best = null, bestScore = -Infinity;
+  for (const [wx, wy, wz, far] of floors.slice(0, 400)) {
     let roomy = true;
     for (let dx = -1; dx <= 1 && roomy; dx++)
       for (let dz = -1; dz <= 1 && roomy; dz++)
@@ -1341,6 +1612,14 @@ function findSpawn() {
       for (let dz = -2; dz <= 2; dz++)
         for (let dy = 1; dy <= 3; dy++)
           if (!solidAt(wx + dx, wy + dy, wz + dz)) score++;
+    // Ground to walk on, a view down the cave, and something to dig in reach.
+    for (let dx = -2; dx <= 2; dx++)
+      for (let dz = -2; dz <= 2; dz++)
+        if (solidAt(wx + dx, wy, wz + dz)) score += 1.5;
+    const view = openestDirection(wx, wy + 2, wz);
+    score += Math.min(view.run, 6) * 7;
+    if (view.run >= 3 && view.hit) score += 18;
+    score -= Math.sqrt(far) * 0.6;
     if (score > bestScore) { bestScore = score; best = [wx, wy + 2.1, wz]; }
   }
   return best ?? fallback;
@@ -1348,18 +1627,24 @@ function findSpawn() {
 
 // Start looking at open cave rather than a wall six inches from your face.
 function faceOpenSpace(x, y, z) {
-  const eye = Math.round(y);
-  let bestDir = null, bestRun = -1;
+  const { dir, run } = openestDirection(Math.round(x), Math.round(y), Math.round(z));
+  if (run > 0) camera.rotation.set(0, Math.atan2(-dir[0], -dir[1]), 0);
+}
+
+// The direction with the most open air in front of it, and whether there is
+// rock at the far end to walk up to rather than empty dark.
+function openestDirection(x, eye, z) {
+  let best = { dir: [0, -1], run: -1, hit: false };
   for (const [dx, dz] of [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]]) {
-    let run = 0;
-    for (let i = 1; i <= 6; i++) {
-      if (solidAt(Math.round(x) + dx * i, eye, Math.round(z) + dz * i)) break;
-      if (solidAt(Math.round(x) + dx * i, eye - 1, Math.round(z) + dz * i)) break;
+    let run = 0, hit = false;
+    for (let i = 1; i <= 12; i++) {
+      if (solidAt(x + dx * i, eye, z + dz * i) || solidAt(x + dx * i, eye - 1, z + dz * i)) { hit = true; break; }
       run++;
     }
-    if (run > bestRun) { bestRun = run; bestDir = [dx, dz]; }
+    if (run < 3) hit = false;
+    if (Number(hit) * 20 + run > Number(best.hit) * 20 + best.run) best = { dir: [dx, dz], run, hit };
   }
-  if (bestRun > 0) camera.rotation.set(0, Math.atan2(-bestDir[0], -bestDir[1]), 0);
+  return best;
 }
 
 // Nearest air above a point inside rock.
@@ -1523,6 +1808,14 @@ function recomputeFates() {
   fateMods.lamp  *= gear.lamp;
   fateMods.speed *= gear.speed;
   fateMods.jump  *= gear.jump;
+  if (settings.calm) {
+    fateMods.tremor *= 0.15;
+    fateMods.swayRoll *= 0.3;
+    fateMods.swayPitch *= 0.3;
+    fateMods.glitch = 0;
+    fateMods.static *= 0.5;
+    if (fateMods.pulse) fateMods.pulse = { amp: fateMods.pulse.amp * 0.4, period: 2.4 };
+  }
   refreshFateStatics();
 }
 
@@ -1624,7 +1917,7 @@ function animate() {
   const delta = Math.min((now - prevTime) / 1000, 0.1);
   prevTime = now;
 
-  updateWorld();
+  if (session) updateWorld();
   tickFates(now);
 
   mineCooldown = Math.max(0, mineCooldown - delta);
@@ -1639,7 +1932,12 @@ function animate() {
   downedTilt += ((health <= 0 ? 1 : 0) - downedTilt) * Math.min(1, delta * 4.5);
   renderFateVisuals(now);
 
-  if (!spawned) {
+  if (entering && now - enteringSince > 4000) {
+    startStatus.textContent = session?.url === CFG.SOLO_WS_URL
+      ? 'Opening the cave.'
+      : 'Waking the cave. After a quiet spell this can take a minute.';
+  }
+  if (session && !spawned) {
     // Wait for the voxels, then take the nearest patch of open floor.
     const spot = findSpawn();
     if (spot) {
@@ -1649,6 +1947,7 @@ function animate() {
       faceOpenSpace(spot[0], spot[1], spot[2]);
       viewBob = viewBobX = viewBobY = viewLean = landingDip = 0;
       spawned = true;
+      if (entering) caveIsReady();
     }
   }
 
@@ -1688,7 +1987,9 @@ function animate() {
       camera.position.set(body.x, body.y, body.z);
 
       // Landing has weight on the screen as well as in the solver.
+      if (step.events.jumped) playSound('jump');
       if (step.events.landed) {
+        playSound('land', step.events.fallSpeed / 16);
         landingDip = Math.min(0.16, step.events.fallSpeed * 0.009);
         viewShake = Math.max(viewShake, Math.min(0.5, step.events.fallSpeed * 0.018));
       }
@@ -1706,6 +2007,11 @@ function animate() {
   const planar = speedOf(body);
   const bobStrength = Math.min(1, planar / 6) * (body.onGround ? 1 : 0.25);
   viewBob += delta * (2.6 + planar * 0.85);
+  // One step per stride of ground actually covered.
+  if (controls.isLocked && body.onGround && planar > 0.8) {
+    strideGround += planar * delta;
+    if (strideGround > (sprintHeld ? 2.5 : 1.95)) { strideGround = 0; playSound('step'); }
+  }
   if (bobStrength > 0.01) {
     viewBobX = Math.cos(viewBob) * 1.35 * bobStrength;
     viewBobY = Math.sin(viewBob * 2) * 1.8 * bobStrength;
@@ -1783,7 +2089,14 @@ function animate() {
   renderer.render(scene, cutsceneActive ? cineCamera : camera);
 }
 
+function fitInterface() {
+  const scale = Math.min(window.innerHeight / 820, window.innerWidth / 1300);
+  document.documentElement.style.setProperty('--ui', clampNumber(scale, 1, 2.4, 1).toFixed(3));
+}
+fitInterface();
+
 window.addEventListener('resize', () => {
+  fitInterface();
   const aspect = window.innerWidth / window.innerHeight;
   camera.aspect = aspect;
   camera.updateProjectionMatrix();
@@ -1823,6 +2136,9 @@ window.__fatebinder = {
     cutsceneClass: document.body.classList.contains('cutscene'),
     playing: document.body.classList.contains('playing'),
     settings: { ...settings },
+    audio: audioStatus(),
+    session: session ? { ...session } : null,
+    entering,
     models: {
       pickaxeVisible: Boolean(pickaxe?.visible),
       selfVisible: selfModel.visible,
@@ -1856,17 +2172,17 @@ window.__fatebinder = {
           Math.sin(pitch),
           -Math.cos(yaw) * Math.cos(pitch),
         ).normalize();
-        // Pick plain rock with more rock behind it. A held pick then has
-        // something to bite without an ore find opening a fate question.
+        // The first two blocks on the line must both be plain rock. A held pick
+        // then has something to bite without an ore find opening a question.
         let lastRock = null;
         let rocks = 0;
         for (let d = 0.6; d <= limit; d += 0.25) {
           const bx = Math.round(origin.x + dir.x * d);
           const by = Math.round(origin.y + dir.y * d);
           const bz = Math.round(origin.z + dir.z * d);
-          if (!rockAt(bx, by, bz)) continue;
           const key = `${bx},${by},${bz}`;
-          if (key === lastRock) continue;
+          if (key === lastRock || !solidAt(bx, by, bz)) continue;
+          if (!rockAt(bx, by, bz)) break;
           lastRock = key;
           rocks += 1;
           if (rocks >= 2) {

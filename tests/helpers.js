@@ -1,24 +1,27 @@
 import { expect } from '@playwright/test';
 
-/** Load the game, wait for the world, and take pointer lock. */
-export async function enterGame(page) {
+/** Load the game, choose a cave, and wait until there is ground underfoot. */
+export async function enterGame(page, { cave = '', name = '' } = {}) {
   await page.goto(`/?e2e=${Date.now()}`);
   await expect(page.locator('#instructions')).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => window.__fatebinder, null, { timeout: 30_000 });
+  if (name) await page.locator('#start-name').fill(name);
+  if (cave) await page.locator('#start-cave').fill(cave);
+  await page.locator(cave ? '#start-crew' : '#start-solo').click();
   await expect.poll(
-    () => page.evaluate(() => Boolean(window.__fatebinder?.snapshot().id)),
-    { timeout: 20_000 },
+    () => page.evaluate(() => {
+      const snap = window.__fatebinder.snapshot();
+      return Boolean(snap.id) && snap.body.onGround;
+    }),
+    { timeout: 30_000 },
   ).toBe(true);
-
-  await page.locator('#instructions').click();
-  await expect.poll(
-    () => page.evaluate(() => Boolean(document.pointerLockElement)),
-    { timeout: 10_000 },
-  ).toBe(true);
-  await expect.poll(
-    () => page.evaluate(() => window.__fatebinder.snapshot().body.onGround),
-    { timeout: 20_000 },
-  ).toBe(true);
+  // Software rendering can outlast the click that asked for the mouse.
+  const go = page.locator('#start-go');
+  await expect.poll(async () => {
+    if (await page.evaluate(() => Boolean(document.pointerLockElement))) return true;
+    if (await go.isVisible()) await go.click().catch(() => {});
+    return false;
+  }, { timeout: 20_000 }).toBe(true);
 }
 
 export function snapshot(page) {

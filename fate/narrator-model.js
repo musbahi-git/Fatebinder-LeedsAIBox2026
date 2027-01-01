@@ -15,9 +15,6 @@ export const NARRATOR_MODEL = Object.freeze({
   page: 'https://huggingface.co/onnx-community/Llama-3.2-1B-Instruct-ONNX',
 });
 
-export const TRANSFORMERS_URL =
-  'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1';
-
 // One short spoken line. The system prompt carries the cave's voice, so the
 // model only has to write a single sentence in it.
 export const GENERATION_OPTIONS = Object.freeze({

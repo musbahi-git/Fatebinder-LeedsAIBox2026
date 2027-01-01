@@ -24,10 +24,4 @@ impl Player {
 			ore_count: 0,
 		}
 	}
-	pub fn take_damage(&mut self, amount:u32) {
-		self.health = self.health.saturating_sub(amount);
-	}
-	pub fn heal(&mut self, amount:u32) {
-		self.health = (self.health + amount).min(100);
-	}
 }

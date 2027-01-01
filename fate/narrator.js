@@ -18,6 +18,7 @@ import {
   GENERATION_OPTIONS,
   NARRATOR_SYSTEM_PROMPT,
 } from './narrator-model.js';
+import { modelSource } from './model-source.js';
 
 const GENERATION_TIMEOUT_MS = 180000;
 const POOL_TARGET = 5;
@@ -188,6 +189,7 @@ export function validateNarratorLine(line) {
 let worker = null;
 let state = 'idle';
 let lastError = '';
+let progress = 0;
 let nextId = 0;
 let consecutiveErrors = 0;
 const pending = new Map();
@@ -237,6 +239,7 @@ function ensureWorker() {
   state = 'loading';
   worker.onmessage = (event) => {
     const msg = event.data ?? {};
+    if (msg.type === 'progress') { progress = msg.progress; return; }
     if (msg.type === 'ready') {
       state = 'ready';
       lastError = '';
@@ -267,13 +270,21 @@ function ensureWorker() {
     if (msg.type === 'fatal') fail(msg.message || 'narrator error');
   };
   worker.onerror = (event) => fail(event?.message || 'narrator worker failed');
-  worker.postMessage({ type: 'warm' });
+  worker.postMessage({ type: 'warm', source: modelSource() });
   return worker;
 }
 
 /** Start loading the model without waiting for it. Safe to call repeatedly. */
 export function warmNarrator() {
   ensureWorker();
+}
+
+/** Drop the model and its memory. Calling warmNarrator starts it again. */
+export function stopNarrator() {
+  fail('stopped');
+  state = 'idle';
+  lastError = '';
+  progress = 0;
 }
 
 export function isNarratorReady() {
@@ -287,6 +298,7 @@ export function narratorStatus() {
     model: NARRATOR_MODEL.id,
     revision: NARRATOR_MODEL.revision,
     downloadBytes: NARRATOR_MODEL.downloadBytes,
+    progress,
     pool: pool.length,
   };
 }

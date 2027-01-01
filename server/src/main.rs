@@ -1,16 +1,8 @@
-mod game;
-mod world;
-mod server;
-
-// Entry point, declares our modules and starts the async runtime
-
+// Entry point: start logging, then the game server.
 use anyhow::Result;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-	// Intialize the logging tool
-	tracing_subscriber::fmt::init();
-
-	// Start the game server
-	server::run().await
+    tracing_subscriber::fmt::init();
+    fatebinder_server::server::run().await
 }

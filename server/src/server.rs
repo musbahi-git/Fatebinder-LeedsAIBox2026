@@ -2,15 +2,19 @@ use anyhow::Result;
 use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, RwLock};
 use tokio::time::MissedTickBehavior;
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{accept_async_with_config, tungstenite::{protocol::WebSocketConfig, Message}};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::game::{ClientMessage, GameState, MoralChoice, ServerMessage, SharedGameState};
+use crate::game::{ClientMessage, GameState, ServerMessage, SharedGameState};
+use crate::game::state::{clean_text, MAX_ANSWER, MAX_NAME, MAX_ROOM};
+
+/// Nothing a client sends is anywhere near this big.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 pub type ClientRegistry = Arc<RwLock<HashMap<Uuid, mpsc::UnboundedSender<ServerMessage>>>>;
 
@@ -51,17 +55,6 @@ fn build_question(last: Option<String>) -> (String, Vec<String>) {
     }
 }
 
-fn effect_from_answer(answer: &str) -> String {
-    let lower = answer.to_lowercase();
-    if lower.contains("save") || lower.contains("break") {
-        "You chose mercy. Your health surges, but your ore haul is lighter.".to_string()
-    } else if lower.contains("take") || lower.contains("follow") {
-        "You chose ambition. Your ore rises, but the cave's weight drains your vitality.".to_string()
-    } else {
-        "You chose uncertainty. The tunnels stay silent, and fate remains unresolved.".to_string()
-    }
-}
-
 pub async fn run() -> Result<()> {
     println!("\nThe Fatebinder Server starting...\n");
 
@@ -79,6 +72,7 @@ pub async fn run() -> Result<()> {
             ticks = ticks.wrapping_add(1);
             let heartbeat = ticks % 150 == 0;
             let mut state_lock = ticker_state.write().await;
+            state_lock.revive_downed(Instant::now());
             if state_lock.rooms.is_empty() {
                 continue;
             }
@@ -125,9 +119,12 @@ pub async fn run() -> Result<()> {
 
     // Hosts hand out a port at runtime and expect the process to use it.
     let port = std::env::var("PORT").unwrap_or_else(|_| "4000".to_string());
-    let addr = format!("0.0.0.0:{port}");
+    // The desktop build runs this beside the game for one player, where binding
+    // to every interface would only earn a firewall prompt.
+    let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+    let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await?;
-    println!("Listening on: {}", addr);
+    println!("Listening on: {}", listener.local_addr()?);
 
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -137,13 +134,29 @@ pub async fn run() -> Result<()> {
         }
     });
 
+    // Beside the desktop game, stop when it does: its end of our stdin closes
+    // however it goes, including a crash that never gets to say goodbye.
+    if std::env::var_os("EXIT_WITH_PARENT").is_some() {
+        let mut stdin = tokio::io::stdin();
+        let mut sink = [0u8; 64];
+        while matches!(tokio::io::AsyncReadExt::read(&mut stdin, &mut sink).await, Ok(n) if n > 0) {}
+        // The blocking stdin reader would otherwise hold the runtime open.
+        std::process::exit(0);
+    }
+
     tokio::signal::ctrl_c().await?;
     println!("\nThe Fatebinder Server is shutting down....\n");
     Ok(())
 }
 
 async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: ClientRegistry) {
-    let ws_stream = match accept_async(stream).await {
+    let _ = stream.set_nodelay(true);
+    let config = WebSocketConfig {
+        max_message_size: Some(MAX_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_MESSAGE_BYTES),
+        ..Default::default()
+    };
+    let ws_stream = match accept_async_with_config(stream, Some(config)).await {
         Ok(ws) => ws,
         Err(_) => return,
     };
@@ -155,6 +168,12 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
     while let Some(msg) = ws_receiver.next().await {
         if let Ok(Message::Text(text)) = msg {
             if let Ok(ClientMessage::Join { room_id, name }) = serde_json::from_str(&text) {
+                let room_id = clean_text(&room_id, MAX_ROOM);
+                if room_id.is_empty() { continue; }
+                let name = match clean_text(&name, MAX_NAME) {
+                    n if n.is_empty() => "Miner".to_string(),
+                    n => n,
+                };
                 let mut state_lock = state.write().await;
                 let _player = state_lock.join_player(room_id.clone(), client_id, name);
                 current_room = room_id;
@@ -192,12 +211,13 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                         state_lock.move_player(client_id, position, rotation);
                     }
                     ClientMessage::RequestChunk { chunk_x, chunk_y, chunk_z } => {
-                        let voxels = state_lock.chunk_voxels(chunk_x, chunk_y, chunk_z);
+                        let voxels = state_lock.chunk_voxels(&current_room, chunk_x, chunk_y, chunk_z);
                         let data = ServerMessage::ChunkData {
                             chunk: [chunk_x, chunk_y, chunk_z],
                             voxels,
                         };
-                        if let Ok(reg_lock) = registry.try_read() {
+                        {
+                            let reg_lock = registry.read().await;
                             if let Some(sender) = reg_lock.get(&client_id) {
                                 let _ = sender.send(data);
                             }
@@ -228,46 +248,11 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                     choices: choices.clone(),
                                 };
 
-                                if let Ok(reg_lock) = registry.try_read() {
+                                {
+                            let reg_lock = registry.read().await;
                                     if let Some(sender) = reg_lock.get(&client_id) {
                                         info!(?client_id, ?current_room, ?question, "Sending FatePrompt to player");
                                         let _ = sender.send(prompt);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ClientMessage::MoralChoice { question, answer } => {
-                        // Backwards-compatible lightweight handling for simple choices
-                        let effect_text = effect_from_answer(&answer);
-                        info!(?client_id, ?current_room, ?question, ?answer, "MoralChoice (lightweight) received");
-                        if let Some(player) = state_lock.players.get_mut(&client_id) {
-                            let lower = answer.to_lowercase();
-                            if lower.contains("save") || lower.contains("break") {
-                                player.health = (player.health + 10).min(100);
-                                player.ore_count = player.ore_count.saturating_sub(2);
-                            } else if lower.contains("take") || lower.contains("follow") {
-                                player.ore_count += 10;
-                                player.health = player.health.saturating_sub(10);
-                            }
-                        }
-                        state_lock.mark_room_dirty(&current_room);
-
-                        state_lock.record_moral_choice(MoralChoice {
-                            player_id: client_id,
-                            question,
-                            answer,
-                            effect: effect_text.clone(),
-                            timestamp: GameState::now_ts(),
-                        });
-                        state_lock.pending_fate_prompts.remove(&client_id);
-
-                        let fate_result = ServerMessage::FateResult { effect: effect_text.clone() };
-                        if let Ok(reg_lock) = registry.try_read() {
-                            if let Some(room_players) = state_lock.rooms.get(&current_room) {
-                                for uuid in room_players {
-                                    if let Some(sender) = reg_lock.get(uuid) {
-                                        let _ = sender.send(fate_result.clone());
                                     }
                                 }
                             }
@@ -283,6 +268,15 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                         source_name,
                         source_question,
                     } => {
+                        // A fate can only land on somebody in the same cave.
+                        if state_lock.player_rooms.get(&player_id) != Some(&current_room) {
+                            state_lock.pending_fate_prompts.remove(&client_id);
+                            continue;
+                        }
+                        let player_answer = clean_text(&player_answer, MAX_ANSWER);
+                        let source_question = clean_text(&source_question, MAX_ANSWER);
+                        let next_question = clean_text(&next_question, MAX_ANSWER);
+                        let source_name = clean_text(&source_name, MAX_NAME);
                         // player_id is the target. The answer that caused the
                         // fate belongs to the source, who may be somebody else.
                         let source = source_id.unwrap_or(player_id);
@@ -303,43 +297,15 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             "ResolvedMoralChoice received — applying consequence"
                         );
 
-                        // Apply named effect_type + amount from the AI response.
-                        state_lock.apply_effect(player_id, &effect.effect_type, effect.effect_amount);
-
-                        // Apply the structured body change, and remember what
-                        // actually landed after clamping so the telling cannot
-                        // promise more damage than the body took.
-                        let mut applied_hp_delta = effect.hp_delta;
-                        if let Some(player) = state_lock.players.get_mut(&player_id) {
-                            let before = player.health as i32;
-                            if effect.hp_delta < 0 {
-                                player.health = player.health.saturating_sub((-effect.hp_delta) as u32);
-                            } else {
-                                player.health = (player.health + effect.hp_delta as u32).min(100);
-                            }
-                            applied_hp_delta = player.health as i32 - before;
-                            let new_ore = ((player.ore_count as f32) * effect.ore_multiplier).round().max(0.0) as u32;
-                            player.ore_count = new_ore;
-                        }
-                        state_lock.mark_room_dirty(&current_room);
-
-                        // Record in moral history against the player who spoke.
-                        state_lock.record_moral_choice(MoralChoice {
-                            player_id: source,
-                            question: if source_question.trim().is_empty() {
-                                "(AI resolved)".to_string()
-                            } else {
-                                source_question.clone()
-                            },
-                            answer: player_answer.clone(),
-                            effect: effect.world_note.clone(),
-                            timestamp: GameState::now_ts(),
-                        });
+                        let applied_hp_delta =
+                            state_lock.apply_body_change(player_id, effect.hp_delta, effect.ore_multiplier);
 
                         // Store next question for future prompts (room-scoped).
                         state_lock.set_next_question(&current_room, next_question.clone());
 
-                        state_lock.pending_fate_prompts.remove(&player_id);
+                        // The question belonged to whoever was asked it, which is
+                        // this connection and not the player it landed on.
+                        state_lock.pending_fate_prompts.remove(&client_id);
 
                         // The consequence that lands on the target's own screen: a change
                         // to how the cave feels, moves or looks for them, carrying the
@@ -361,7 +327,8 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 tier: effect.local_tier,
                                 note: effect.local_note.clone(),
                             };
-                            if let Ok(reg_lock) = registry.try_read() {
+                            {
+                            let reg_lock = registry.read().await;
                                 if let Some(room_players) = state_lock.rooms.get(&current_room) {
                                     for uuid in room_players {
                                         if let Some(sender) = reg_lock.get(uuid) {
@@ -384,7 +351,8 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             source_name: speaker,
                             source_question,
                         };
-                        if let Ok(reg_lock) = registry.try_read() {
+                        {
+                            let reg_lock = registry.read().await;
                             if let Some(room_players) = state_lock.rooms.get(&current_room) {
                                 for uuid in room_players {
                                     if let Some(sender) = reg_lock.get(uuid) {
