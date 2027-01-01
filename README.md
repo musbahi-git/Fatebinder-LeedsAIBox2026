@@ -6,42 +6,43 @@
 
 Fatebinder 2066 is a 3D multiplayer roguelike game, built with:
 
- -  Backend: Rust for game logic, procedural generation, physics)
-  - Frontend: Three.js for the 3d Rendering (and some vanilla js)
-  - Multiplayer: Rust WebSocket server with an authoritative tick loop
- 
-Players mine procedural Martian caves in first-person with VR support. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
+- Backend: Rust for game logic, procedural generation and physics
+- Frontend: Three.js for the 3D rendering, plus some vanilla JS
+- Multiplayer: Rust WebSocket server with an authoritative tick loop
+
+Players mine procedural Martian caves in first person. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
 
 ## Tech Stack
 
 ### Backend (Rust)
 
 - Tokio: Async runtime for concurrency
-- tokio-tungstenite: websocket support 
-- noise: perlin noise for procedural cave generation
-- nalgebra: 3d math for positions, collisions and physics
-- serde/serde.json: serialization for networking sync up
+- tokio-tungstenite: WebSocket support
+- noise: Perlin noise for procedural cave generation
+- custom body physics: acceleration, momentum, wall sliding and ledges
+- serde/serde_json: serialization for the network sync
 - tracing: for logging and debug
 
-### Frontend js
-- Three.js for 3d rendering, fp camera and raycasting
+### Frontend JS
+- Three.js for 3D rendering, first-person camera and raycasting
 - native WebSocket for realtime multiplayer sync
+- procedural miners and pickaxes built from primitives, with a small walk cycle and a swing
 - regular js
 
 ### Assets 
-- free mars voxels from kenney.nl and sketchfab
-- flat shaders (mostly just red tones for the mars aesthetic lol)
-- orbitron font for that retro hud look
+- no downloaded 3D models: the miners, the pickaxe and the body you see in cutscenes are built at runtime
+- flat shaders, mostly red tones for the Mars aesthetic
+- system fonts only, so the HUD never waits on a webfont
 
 
 ## How to play
 
 ### Core controls
 1. *WASD* to move around
-1. *Space* to jump
-1. Mouse or VR direction to look around
-1. left click to mine
-1. right click to attack enemies
+1. *Space* to jump, *Shift* to sprint, *C* to crouch
+1. Mouse to look; sensitivity, field of view and vertical look live in the Esc menu
+1. Hold left click to mine. The first click bites immediately and the pick keeps swinging while you hold
+1. *Esc* pauses and opens the settings. They are kept in the browser for the next visit
 
 ## World
 
@@ -81,9 +82,9 @@ node --test fate/deeds.test.mjs
 ```
 
 ### Multiplayer
-- Socket.io rooms (share the regular qr code to join)
-- server-authoritative at 30fps ticks, comes highly and very forcibly suggested
-- sync positions, rotations voxel changes, health, inventory etc
+- raw WebSocket rooms; everyone who opens the page joins the same cave
+- server-authoritative at 30fps ticks
+- sync positions, rotations, voxel changes, health and inventory
 
 #### Fates
 
@@ -110,14 +111,20 @@ in, the ground gets heavier, strides lengthen, controls invert, the view blurs o
 bleeds colour, whispers start, ore and health move. Health and ore are settled by
 the server so every HUD agrees; the rest is applied on the client that was struck.
 
+The largest fates step outside your eyes. The camera moves, the body you play
+becomes visible, and a short letterboxed scene plays with one line from the cave
+over it. The scene is picked from the fate's family and from how the answer read,
+so a cold answer and a warm one stage different pictures. Any key or click skips
+it, and the spoken telling waits until the scene is over.
+
 A fate lands on the weakest other player in the crew by default. Sometimes,
 roughly one in three, it builds on something a teammate said earlier in the
 session instead: the cave quotes them, develops what they said, and the effect
 follows them.
 
 Every fate is narrated and appended to a chronicle, so a session reads as one
-story rather than a pile of unrelated events, and `summariseChronicle` gives the
-recap. The same answer always produces the same fate.
+story rather than a pile of unrelated events. The same answer always produces
+the same fate.
 
 The cave's spoken narration is written by a second, separate model: Llama 3.2 1B
 Instruct, quantised to q4f16 (about 1.1GB) and pinned to an exact commit on
@@ -131,22 +138,16 @@ away, and the written voice speaks instead. If the download fails, the device
 runs out of memory, or the tab is a test run, the game plays exactly the same
 with the authored narration.
 
-A cloud weaver (BrowserPod + Gemini, in `browserpod/`) is still wired up in
-`client/main.js` but is off by default. Set `USE_CLOUD_WEAVER` in
-`client/config.local.js` to send fates through it instead.
-
-### Roguelike ( not normally play roguelikes but I got inspired by the Pokemon TCG convention held at uni here)
-- PERMADEATH
-- loot upgrades that can drop from enemies
-- simple AI enemies that chase the nearest player
-
-### Win condition is to collect 100 ore + escape the cave together
-### Lose condition is all players are unalived.
+### The run
+- the cave asks for blocks, ore, gems, answers and depth, one ask at a time
+- gear from those asks changes reach, speed, jump, light and what you can see in the rock
+- the last ask is a hundred ore at the mouth
+- a downed miner gets up again after a short spell on the floor
 
 ### Prereqs
 
 Rust 1.70+
-node.js 18+ for browserpod
+Node.js 18+ for the tests and tooling
 npm
 
 ## Running it
@@ -214,7 +215,8 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-They start both servers if they are not already running, walk, jump, mine, take
-a fate, and check the narration card and the downed state. The `?e2e=` query the
-tests use disables the narrator download, so the suite never fetches 1GB of
-weights.
+They start both servers if they are not already running, then walk, jump, mine,
+hold the pick, take a fate, check the narration card and the downed state, change
+the settings and reload, and stage a cutscene through to its skip. The `?e2e=`
+query the tests use disables the narrator download, so the suite never fetches
+1GB of weights.
