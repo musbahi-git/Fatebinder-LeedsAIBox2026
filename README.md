@@ -31,6 +31,8 @@ Players mine procedural Martian caves in first person. The cave sets small tasks
 
 ### Assets 
 - no downloaded 3D models: the miners, the pickaxe and the body you see in cutscenes are built at runtime
+- only the block faces somebody could see are drawn, with darker corners where blocks meet
+- frames are paced, menus idle, and the picture softens by itself only where that helps a slow machine
 - sixteen-pixel block faces painted at start-up, mostly red tones for the Mars aesthetic
 - every sound is synthesised with Web Audio, and the cave speaks with the voices your system already has
 - system fonts only, so the HUD never waits on a webfont

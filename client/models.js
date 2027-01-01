@@ -43,8 +43,8 @@ export function createMinerModel(name = 'Miner') {
   belt.position.y = 0.66;
   group.add(belt);
 
-  const head = box(0.46, 0.44, 0.44, skin);
-  head.position.y = 1.65;
+  const head = box(0.46, 0.42, 0.44, skin);
+  head.position.y = 1.64;
   group.add(head);
 
   // Two quiet eyes, so a close cutscene shot has a face to read.
@@ -55,15 +55,15 @@ export function createMinerModel(name = 'Miner') {
   }
 
   const helmet = new THREE.Mesh(
-    new THREE.SphereGeometry(0.3, 10, 7, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.SphereGeometry(0.36, 12, 7, 0, Math.PI * 2, 0, Math.PI / 2),
     lambert(0x2c2d33),
   );
-  helmet.position.y = 1.79;
-  helmet.scale.y = 0.85;
+  helmet.position.y = 1.78;
+  helmet.scale.y = 0.78;
   group.add(helmet);
 
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.06, 10), lambert(0x222329));
-  brim.position.y = 1.79;
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.05, 12), lambert(0x222329));
+  brim.position.y = 1.78;
   group.add(brim);
 
   const lamp = new THREE.Mesh(
@@ -71,7 +71,7 @@ export function createMinerModel(name = 'Miner') {
     lambert(LAMP, { emissive: 0xffa53d, emissiveIntensity: 1.4 }),
   );
   lamp.rotation.x = Math.PI / 2;
-  lamp.position.set(0, 1.86, -0.27);
+  lamp.position.set(0, 1.88, -0.345);
   group.add(lamp);
 
   const armL = new THREE.Group();

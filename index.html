@@ -197,6 +197,7 @@
         /* ── Cutscenes ─────────────────────────────────────────── */
         #cutscene { position: fixed; inset: 0; z-index: 70; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity 0.4s ease, visibility 0.4s; }
         body.cutscene #cutscene { opacity: 1; visibility: visible; }
+        #cutscene::before { content: ''; position: absolute; inset: 52% 0 0; background: linear-gradient(transparent, rgba(0, 0, 0, 0.82) 62%); }
         .cutscene-bar { position: absolute; left: 0; right: 0; height: 11vh; background: #000; transform: scaleY(0); transition: transform 0.55s cubic-bezier(.2,.8,.2,1); }
         .cutscene-bar.top { top: 0; transform-origin: top; }
         .cutscene-bar.bottom { bottom: 0; transform-origin: bottom; }

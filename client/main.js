@@ -22,7 +22,9 @@ import { warmNarrator, stopNarrator, takeCaveLine, narratorStatus } from '../fat
 import {
   createMinerModel, animateMiner, createPickaxe, animatePickaxe, swingPickaxe, disposeModel,
 } from './models.js';
-import { createVoxelMaterials, blockShade } from './blocks.js';
+import { createVoxelMaterials } from './blocks.js';
+import { castRay, meshChunk, UNKNOWN } from './mesher.js';
+import { createPacer } from './pace.js';
 import { cutsceneFor } from '../fate/cutscenes.js';
 import {
   unlockAudio, setVolume, setVoiceEnabled, playSound, startAmbience, stopAmbience,
@@ -93,12 +95,18 @@ function openRenderer() {
 }
 
 const renderer = openRenderer();
+const pacer = createPacer();
+
 // Sharp on a dense screen, without asking a laptop to fill every last pixel.
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+function drawAt(scale) {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5) * scale);
+}
+drawAt(1);
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
-scene.add(new THREE.HemisphereLight(0xff6600, 0x440000, 1.0));
+const skyLight = new THREE.HemisphereLight(0xff6600, 0x440000, 1.0);
+scene.add(skyLight);
 const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
 dirLight.position.set(10, 20, 10);
 scene.add(dirLight);
@@ -409,13 +417,21 @@ syncSettingsUI();
 // ─────────────────────────────────────────────────────────────
 //  PROCEDURAL WORLD
 // ─────────────────────────────────────────────────────────────
-const voxelGeometry = new THREE.BoxGeometry(1, 1, 1);
-const voxelDummy = new THREE.Object3D();
 // The server owns the world. 0 = empty, 1 = wall, 2 = ore, 3 = gem.
 const VOXEL_MATERIALS = createVoxelMaterials();
-const voxelTone = new THREE.Color();
 const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
-const voxelVisible = new Uint8Array(CHUNK_VOLUME);
+const BESIDE = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+// Chunks whose faces need working out again before they are next drawn.
+const staleChunks = new Set();
+
+function voxelAt(bx, by, bz) {
+  const cx = Math.floor(bx / CHUNK_SIZE), cy = Math.floor(by / CHUNK_SIZE), cz = Math.floor(bz / CHUNK_SIZE);
+  const chunk = chunks[`${cx},${cy},${cz}`];
+  if (!chunk?.loaded) return UNKNOWN;
+  return chunk.voxels[(bx - cx * CHUNK_SIZE)
+    + (by - cy * CHUNK_SIZE) * CHUNK_SIZE
+    + (bz - cz * CHUNK_SIZE) * CHUNK_SIZE * CHUNK_SIZE];
+}
 
 class Chunk {
   constructor(cx, cy, cz) {
@@ -439,88 +455,68 @@ class Chunk {
     this.voxels = Uint8Array.from(voxels);
     this.requested = true;
     this.loaded = true;
-    this.buildMesh();
+    staleChunks.add(this);
+    for (const [x, y, z] of BESIDE) this.touch(x, y, z);
+  }
+
+  /** The chunk next door draws its own side of the border, so it must look again. */
+  touch(x, y, z) {
+    const beside = chunks[`${this.cx + x},${this.cy + y},${this.cz + z}`];
+    if (beside?.loaded) staleChunks.add(beside);
   }
 
   buildMesh() {
-    for (const m of this.meshes) { scene.remove(m); m.dispose(); }
+    this.clearMesh();
+    staleChunks.delete(this);
+    const origin = [this.cx * CHUNK_SIZE, this.cy * CHUNK_SIZE, this.cz * CHUNK_SIZE];
+    const faces = meshChunk(this.voxels, CHUNK_SIZE, origin,
+      (x, y, z) => voxelAt(origin[0] + x, origin[1] + y, origin[2] + z));
+    for (const [type, data] of faces) {
+      if (!VOXEL_MATERIALS[type]) continue;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(data.position, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(data.normal, 3, true));
+      geometry.setAttribute('uv', new THREE.BufferAttribute(data.uv, 2));
+      geometry.setAttribute('color', new THREE.BufferAttribute(data.color, 3));
+      geometry.setIndex(new THREE.BufferAttribute(data.index, 1));
+      const mesh = new THREE.Mesh(geometry, VOXEL_MATERIALS[type]);
+      // Placed by its middle, so the nearest rock is drawn first and hides the
+      // rest before any of it is shaded.
+      mesh.position.set(...origin).addScalar(CHUNK_SIZE / 2);
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      scene.add(mesh);
+      this.meshes.push(mesh);
+    }
+  }
+
+  clearMesh() {
+    for (const mesh of this.meshes) { scene.remove(mesh); mesh.geometry.dispose(); }
     this.meshes = [];
-    const voxels = this.voxels;
-
-    // A block with all six neighbours solid can never be seen. Leaving those
-    // blocks out of the instance buffer removes most of the cave's hidden
-    // geometry. Chunk-edge blocks stay visible because their far neighbour is
-    // not in this chunk; a rebuild after any break restores exposed blocks.
-    const solidLocal = (x, y, z) => (
-      x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE
-      && voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] >= 1
-    );
-    const buried = (x, y, z) => (
-      solidLocal(x - 1, y, z) && solidLocal(x + 1, y, z)
-      && solidLocal(x, y - 1, z) && solidLocal(x, y + 1, z)
-      && solidLocal(x, y, z - 1) && solidLocal(x, y, z + 1)
-    );
-
-    voxelVisible.fill(0);
-    const counts = [0, 0, 0];
-    for (let z = 0; z < CHUNK_SIZE; z++) {
-      for (let y = 0; y < CHUNK_SIZE; y++) {
-        for (let x = 0; x < CHUNK_SIZE; x++) {
-          const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-          const t = voxels[idx];
-          if (t < 1 || t > 3 || buried(x, y, z)) continue;
-          voxelVisible[idx] = 1;
-          counts[t - 1]++;
-        }
-      }
-    }
-    if (counts[0] + counts[1] + counts[2] === 0) return;
-
-    const built = [null, null, null];
-    for (let t = 0; t < 3; t++) {
-      if (counts[t] === 0) continue;
-      built[t] = new THREE.InstancedMesh(voxelGeometry, VOXEL_MATERIALS[t + 1], counts[t]);
-      built[t].userData.voxelType = t + 1;
-    }
-
-    const placed = [0, 0, 0];
-    for (let z = 0; z < CHUNK_SIZE; z++) {
-      for (let y = 0; y < CHUNK_SIZE; y++) {
-        for (let x = 0; x < CHUNK_SIZE; x++) {
-          const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-          if (!voxelVisible[idx]) continue;
-          const t = voxels[idx];
-          voxelDummy.position.set(
-            this.cx * CHUNK_SIZE + x,
-            this.cy * CHUNK_SIZE + y,
-            this.cz * CHUNK_SIZE + z,
-          );
-          voxelDummy.updateMatrix();
-          // No two neighbours are quite the same stone, so a wall reads as
-          // blocks you could take out rather than one flat sheet.
-          voxelTone.setScalar(blockShade(voxelDummy.position.x, voxelDummy.position.y, voxelDummy.position.z));
-          built[t - 1].setColorAt(placed[t - 1], voxelTone);
-          built[t - 1].setMatrixAt(placed[t - 1]++, voxelDummy.matrix);
-        }
-      }
-    }
-    for (const m of built) {
-      if (!m) continue;
-      m.instanceMatrix.needsUpdate = true;
-      scene.add(m);
-      this.meshes.push(m);
-    }
   }
 
   setVoxel(x, y, z, type) {
     if (x < 0 || y < 0 || z < 0 || x >= CHUNK_SIZE || y >= CHUNK_SIZE || z >= CHUNK_SIZE) return;
     this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] = type;
+    staleChunks.add(this);
+    const edge = CHUNK_SIZE - 1;
+    if (x === 0) this.touch(-1, 0, 0); else if (x === edge) this.touch(1, 0, 0);
+    if (y === 0) this.touch(0, -1, 0); else if (y === edge) this.touch(0, 1, 0);
+    if (z === 0) this.touch(0, 0, -1); else if (z === edge) this.touch(0, 0, 1);
   }
 
-  removeVoxel(x, y, z) {
-    const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-    if (this.voxels[idx] >= 1) { this.voxels[idx] = 0; this.buildMesh(); return true; }
-    return false;
+  forget() {
+    this.clearMesh();
+    staleChunks.delete(this);
+  }
+}
+
+/** Redraw changed rock, a little at a time once somebody is looking at it. */
+function refreshChunks(limit) {
+  for (const chunk of staleChunks) {
+    if (limit <= 0) return;
+    limit -= 1;
+    chunk.buildMesh();
   }
 }
 
@@ -545,16 +541,14 @@ function updateWorld(force = false) {
   }
   for (const key in chunks) {
     if (!activeChunks.has(key)) {
-      for (const m of chunks[key].meshes) { scene.remove(m); m.dispose(); }
+      chunks[key].forget();
       delete chunks[key];
     }
   }
 }
 
 function clearChunks() {
-  for (const key in chunks) {
-    for (const m of chunks[key].meshes) { scene.remove(m); m.dispose(); }
-  }
+  for (const key in chunks) chunks[key].forget();
   chunks = {};
   worldCx = worldCy = worldCz = NaN;
 }
@@ -569,6 +563,7 @@ function clearCrew() {
 
 // Back to a worn pick and an untouched cave.
 function resetRun() {
+  drawAt(pacer.reset());
   clearChunks();
   clearCrew();
   for (const key in otherVoices) delete otherVoices[key];
@@ -799,13 +794,10 @@ function connect() {
           (grouped.get(key) ?? (grouped.set(key, []), grouped.get(key))).push(d);
         }
         for (const [key, changes] of grouped.entries()) {
-          if (!chunks[key]) {
-            const [cx, cy, cz] = key.split(',').map(Number);
-            chunks[key] = new Chunk(cx, cy, cz);
-          }
+          // Rock still on its way will arrive with these changes already in it.
           const c = chunks[key];
+          if (!c?.loaded) continue;
           for (const ch of changes) c.setVoxel(ch.x, ch.y, ch.z, ch.solid ? 1 : 0);
-          c.buildMesh();
         }
       }
       return;
@@ -1046,12 +1038,29 @@ function playCutscene(spec, voiceLine) {
   cineLight.intensity = 8;
 }
 
+const CAVE_AIR = new THREE.Color(0x440000);
+const DEEP_DARK = new THREE.Color(0x080000);
+
+/** Let the dark close around the miner. 0 is the cave as it was. */
+function closeIn(amount) {
+  skyLight.intensity = 1 - 0.85 * amount;
+  dirLight.intensity = 0.5 * (1 - 0.9 * amount);
+  cineLight.intensity = 8 - 4 * amount;
+  cineLight.distance = 22 - 14 * amount;
+  scene.background.lerpColors(CAVE_AIR, DEEP_DARK, amount);
+  scene.fog.color.copy(scene.background);
+  scene.fog.near = 12 - 10 * amount;
+  scene.fog.far = 70 - 60 * amount;
+}
+
 function endCutscene() {
   if (!cutsceneActive) return;
   cutsceneActive = false;
   cutsceneSpec = null;
   selfModel.visible = false;
+  closeIn(0);
   cineLight.intensity = 0;
+  refreshFateStatics();
   document.body.classList.remove('cutscene');
   const line = cutsceneVoice;
   cutsceneVoice = '';
@@ -1104,6 +1113,7 @@ function tickCutscene(now) {
     lookY = focusY + 0.05;
     fov = 44 + 6 * ease;
     roll = Math.sin(elapsed * 1.3) * 0.006;
+    closeIn(ease);
   } else if (spec.kind === 'motion') {
     const r = 3.4 - 1.1 * ease;
     x = body.x + rx * r + fx * (1.4 - ease * 0.5);
@@ -1428,8 +1438,6 @@ setInterval(() => {
 // ─────────────────────────────────────────────────────────────
 //  MINING
 // ─────────────────────────────────────────────────────────────
-const raycaster = new THREE.Raycaster();
-const CROSSHAIR = new THREE.Vector2(0, 0);
 const particles = [];
 
 const MINE_COLOURS = { rock: 0xcc4400, ore: 0xffc23d, gem: 0x63e6ff };
@@ -1458,13 +1466,7 @@ function createMineParticles(pos, kind = 'rock') {
 // the voxel grid instead of raycasting meshes, which is far cheaper per frame.
 function voxelInReach() {
   camera.getWorldDirection(forwardVec);
-  for (let d = 0.4; d <= 8 * fateMods.reach; d += 0.25) {
-    const bx = Math.round(camera.position.x + forwardVec.x * d);
-    const by = Math.round(camera.position.y + forwardVec.y * d);
-    const bz = Math.round(camera.position.z + forwardVec.z * d);
-    if (solidAt(bx, by, bz)) return true;
-  }
-  return false;
+  return castRay(camera.position.toArray(), forwardVec.toArray(), 8 * fateMods.reach, solidAt);
 }
 
 let miningHeld = false;
@@ -1476,26 +1478,13 @@ function mineAtCrosshair() {
   if (!controls.isLocked || dilemmaActive || cutsceneActive) return false;
   // The view may have turned since the last frame was drawn.
   camera.updateMatrixWorld();
-  raycaster.setFromCamera(CROSSHAIR, camera);
-  let bestDst = Infinity, best = null, bestChunk = null;
-  for (const key in chunks) {
-    for (const mesh of chunks[key].meshes) {
-      const hits = raycaster.intersectObject(mesh);
-      if (hits.length > 0 && hits[0].distance < 8 * fateMods.reach && hits[0].distance < bestDst) {
-        bestDst = hits[0].distance; best = hits[0]; bestChunk = chunks[key];
-      }
-    }
-  }
-  if (!bestChunk || !best) return false;
-
-  const p = best.point.clone().sub(best.face.normal.clone().multiplyScalar(0.5));
-  const gx = Math.round(p.x), gy = Math.round(p.y), gz = Math.round(p.z);
-  const lx = ((gx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-  const ly = ((gy % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-  const lz = ((gz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-  const blockIndex = lx + ly * CHUNK_SIZE + lz * CHUNK_SIZE * CHUNK_SIZE;
-  const blockType = bestChunk.voxels[blockIndex];
-  if (!bestChunk.removeVoxel(lx, ly, lz)) return false;
+  const hit = voxelInReach();
+  if (!hit) return false;
+  const { x: gx, y: gy, z: gz } = hit;
+  const cx = Math.floor(gx / CHUNK_SIZE), cy = Math.floor(gy / CHUNK_SIZE), cz = Math.floor(gz / CHUNK_SIZE);
+  const lx = gx - cx * CHUNK_SIZE, ly = gy - cy * CHUNK_SIZE, lz = gz - cz * CHUNK_SIZE;
+  const blockType = voxelAt(gx, gy, gz);
+  chunks[`${cx},${cy},${cz}`].setVoxel(lx, ly, lz, 0);
 
   const kind = blockType === 3 ? 'gem' : blockType === 2 ? 'ore' : 'rock';
   playSound(kind);
@@ -1506,7 +1495,7 @@ function mineAtCrosshair() {
 
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
-      Mine: { chunk_x: bestChunk.cx, chunk_y: bestChunk.cy, chunk_z: bestChunk.cz, x: lx, y: ly, z: lz },
+      Mine: { chunk_x: cx, chunk_y: cy, chunk_z: cz, x: lx, y: ly, z: lz },
     }));
   }
   return true;
@@ -1911,13 +1900,21 @@ function renderFateVisuals(now) {
 // ─────────────────────────────────────────────────────────────
 //  RENDER LOOP
 // ─────────────────────────────────────────────────────────────
-function animate() {
+function animate(refresh = performance.now()) {
   requestAnimationFrame(animate);
+  const playing = controls.isLocked || cutsceneActive;
+  if (!pacer.due(refresh, !playing)) return;
   const now = performance.now();
-  const delta = Math.min((now - prevTime) / 1000, 0.1);
+  const gap = now - prevTime;
+  const delta = Math.min(gap / 1000, 0.1);
   prevTime = now;
+  if (playing && spawned) {
+    const softer = pacer.sample(now, gap);
+    if (softer) drawAt(softer);
+  } else pacer.rest();
 
   if (session) updateWorld();
+  refreshChunks(spawned ? 3 : Infinity);
   tickFates(now);
 
   mineCooldown = Math.max(0, mineCooldown - delta);
@@ -2082,7 +2079,7 @@ function animate() {
     // No reticle over the start screen, and none while a fate is being decided.
     const aiming = controls.isLocked && !dilemmaActive;
     crosshairEl.style.display = controls.isLocked ? 'block' : 'none';
-    crosshairEl.classList.toggle('can-mine', aiming && voxelInReach());
+    crosshairEl.classList.toggle('can-mine', aiming && Boolean(voxelInReach()));
   }
 
   tickCutscene(now);
@@ -2103,6 +2100,7 @@ window.addEventListener('resize', () => {
   cineCamera.aspect = aspect;
   cineCamera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  drawAt(pacer.scale);
 });
 
 refreshDeedPanel();
@@ -2124,7 +2122,7 @@ window.__fatebinder = {
     aim: {
       yaw: camera.rotation.y,
       pitch: camera.rotation.x,
-      canMine: controls.isLocked && !dilemmaActive && voxelInReach(),
+      canMine: controls.isLocked && !dilemmaActive && Boolean(voxelInReach()),
     },
     deed: currentDeed(deedProgress)?.id ?? null,
     deedCounters: { ...deedProgress.counters },
