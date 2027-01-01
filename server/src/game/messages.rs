@@ -39,6 +39,18 @@ pub struct FateEffect {
     pub effect_amount: i32,
     /// AI-suggested choices for the next moral dilemma
     pub suggested_choices: Vec<String>,
+    /// Local effect family chosen by the weaver (e.g. "stride", "vitality")
+    #[serde(default)]
+    pub local_kind: String,
+    /// Which way the effect turns within its family
+    #[serde(default)]
+    pub local_pole: String,
+    /// Strength of the local effect, as the client should read it
+    #[serde(default)]
+    pub local_magnitude: f32,
+    /// How long the local effect lasts, in seconds
+    #[serde(default)]
+    pub local_duration: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +82,16 @@ pub enum ServerMessage {
     ChunkDelta { chunk: [i32; 3], changes: Vec<[u8; 4]> },
     FatePrompt { question: String, choices: Vec<String> },
     FateResult { effect: String },
+    /// A consequence that lands on one player's own client: controls, sight,
+    /// light, the feel of the cave. Everyone sees it, only the target feels it.
+    FateStrike {
+        target_id: Uuid,
+        kind: String,
+        pole: String,
+        magnitude: f32,
+        duration: f32,
+        label: String,
+    },
     ResolvedFate {
         player_id: Uuid,
         title: String,

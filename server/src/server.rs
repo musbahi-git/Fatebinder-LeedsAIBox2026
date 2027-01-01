@@ -15,6 +15,17 @@ pub type ClientRegistry = Arc<RwLock<HashMap<Uuid, mpsc::UnboundedSender<ServerM
 
 fn build_question(last: Option<String>) -> (String, Vec<String>) {
     if let Some(prev) = last {
+        // The weaver writes its own question now. If it is one, ask it as written.
+        if prev.trim().ends_with('?') {
+            return (
+                prev,
+                vec![
+                    "Answer honestly".to_string(),
+                    "Lie".to_string(),
+                    "Say nothing".to_string(),
+                ],
+            );
+        }
         let q = format!(
             "A miner before you chose: '{}'. Do you follow this path or break the cycle?",
             prev
@@ -172,8 +183,11 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 .map(|p| p.ore_count)
                                 .unwrap_or(0);
 
-                            // Lightweight fate trigger: every 3 ore pickups opens a moral prompt.
-                            if ore_count > 0 && ore_count % 3 == 0 {
+                            // Lightweight fate trigger: the first ore opens a moral prompt,
+                            // then every third after that. One at a time, so they do not stack.
+                            if (ore_count == 1 || ore_count % 3 == 0)
+                                && !state_lock.pending_fate_prompts.contains_key(&client_id)
+                            {
                                 let (question, choices) = build_question(state_lock.next_question_seed(&current_room));
                                 info!(?client_id, ?current_room, ?question, "Fate trigger: sending FatePrompt");
                                 state_lock.queue_fate_prompt(client_id, question.clone(), choices.clone());
@@ -273,6 +287,28 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 for uuid in room_players {
                                     if let Some(sender) = reg_lock.get(uuid) {
                                         let _ = sender.send(fate_result.clone());
+                                    }
+                                }
+                            }
+                        }
+
+                        // The consequence that lands on the target's own screen: a change
+                        // to how the cave feels, moves or looks for them.
+                        if !effect.local_kind.is_empty() {
+                            let strike = ServerMessage::FateStrike {
+                                target_id: player_id,
+                                kind: effect.local_kind.clone(),
+                                pole: effect.local_pole.clone(),
+                                magnitude: effect.local_magnitude,
+                                duration: effect.local_duration,
+                                label: effect.world_note.clone(),
+                            };
+                            if let Ok(reg_lock) = registry.try_read() {
+                                if let Some(room_players) = state_lock.rooms.get(&current_room) {
+                                    for uuid in room_players {
+                                        if let Some(sender) = reg_lock.get(uuid) {
+                                            let _ = sender.send(strike.clone());
+                                        }
                                     }
                                 }
                             }

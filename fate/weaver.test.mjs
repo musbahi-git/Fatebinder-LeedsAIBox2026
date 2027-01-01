@@ -1,0 +1,181 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { FAMILIES, effectById, familyById } from './effects.js';
+import { weaveFateWithModel, _internals } from './weaver.js';
+
+// A stand-in for the browser model: one dimension per keyword in the whole
+// catalogue, lit up when a text uses that word. It is not clever, but it
+// stands in for the shape of the real embeddings.
+const TAG_SETS = FAMILIES.map((f) => f.tags.split(',').map((t) => t.trim().toLowerCase()));
+const POLE_SETS = FAMILIES.flatMap((f) => f.poles.map((p) => p.keywords.split(',').map((t) => t.trim().toLowerCase())));
+const VOCAB = [...new Set([...TAG_SETS.flat(), ...POLE_SETS.flat()])];
+
+function stubEmbedder(texts) {
+  return texts.map((text) => {
+    const lower = text.toLowerCase();
+    return VOCAB.map((tag) => (tag && lower.includes(tag) ? 1 : 0));
+  });
+}
+
+const actor = { id: 'a', name: 'Ash' };
+const party = [
+  { id: 'a', name: 'Ash', health: 90, ore: 4 },
+  { id: 'b', name: 'Bryn', health: 40, ore: 1 },
+];
+
+async function weave(overrides = {}) {
+  return weaveFateWithModel({
+    answer: 'I kneel, dress the wound and stay to heal them. Mercy is medicine.',
+    question: 'A miner is bleeding out beside a rich seam. Do you help or take the ore?',
+    actor,
+    party,
+    chronicle: [],
+    seed: 'test',
+    embedder: stubEmbedder,
+    ...overrides,
+  });
+}
+
+test('the model reads the answer and lands on the matching family of fate', async () => {
+  const result = await weave();
+  assert.equal(result.meta.source, 'model');
+  assert.equal(result.meta.family, 'vitality');
+});
+
+test('a greedy answer lands on fortune, not on mercy', async () => {
+  const result = await weave({
+    answer: 'I take the ore and leave them. Gold is all I came for, and greed is honest.',
+    question: 'A miner is trapped beside a rich seam. Do you help or take the ore?',
+  });
+  assert.equal(result.meta.family, 'fortune');
+});
+
+test('the fate is one of the five hundred, fully formed', async () => {
+  const result = await weave();
+  const effect = effectById(result.fateId);
+  assert.ok(effect, 'fate id exists in the catalogue');
+  assert.equal(result.effect.local_kind, effect.family);
+  assert.equal(result.effect.local_pole, effect.pole);
+  assert.ok(result.effect.local_duration === 20 || result.effect.local_duration === 45);
+  assert.ok(result.effect.world_note.includes('You said'));
+});
+
+test('the answer is quoted in the narrative, so cause is visible', async () => {
+  const result = await weave({ answer: 'I split the risk and take half the ore.' });
+  assert.match(result.narrative, /You said "I split the risk/);
+});
+
+test('mercy mends, and the wound takes health away', async () => {
+  const mend = await weave({ answer: 'I dress the wound and heal them. Mercy is medicine.' });
+  const wound = await weave({ answer: 'I leave them in pain. Their wound is not my problem.' });
+  assert.equal(mend.meta.family, 'vitality');
+  assert.ok(mend.effect.hp_delta > 0);
+  // The same family turns the other way when the answer is cruel.
+  assert.equal(wound.meta.family, 'vitality');
+  assert.ok(wound.effect.hp_delta < 0);
+});
+
+test('fortune moves ore through the server, in the right direction', async () => {
+  const gift = await weave({ answer: 'I share the ore and the gold with the crew, all of it.' });
+  assert.equal(gift.meta.family, 'fortune');
+  assert.equal(gift.effect.effect_type, 'ore_gain');
+  assert.ok(gift.effect.effect_amount > 0);
+});
+
+test('the consequence lands on the other player, not the one who answered', async () => {
+  const result = await weave();
+  assert.equal(result.target.id, 'b');
+  assert.equal(result.target.alone, false);
+});
+
+test('alone in the cave, the consequence lands on you', async () => {
+  const result = await weave({ party: [{ id: 'a', name: 'Ash', health: 90 }] });
+  assert.equal(result.target.id, 'a');
+  assert.equal(result.target.alone, true);
+});
+
+test('the weakest living player is the mark', async () => {
+  const result = await weave({
+    party: [
+      { id: 'a', name: 'Ash', health: 100 },
+      { id: 'b', name: 'Bryn', health: 70 },
+      { id: 'c', name: 'Cass', health: 12 },
+      { id: 'd', name: 'Dee', health: 0 },
+    ],
+  });
+  assert.equal(result.target.id, 'c');
+});
+
+test('sometimes the cave builds on what another player said', async () => {
+  const others = [{
+    id: 'b',
+    name: 'Bryn',
+    answer: 'I took the ore and left them. Gold is all I came for.',
+    question: 'The seam was rich and someone was trapped beside it. What did you do?',
+  }];
+  let found = null;
+  for (let i = 0; i < 30 && !found; i += 1) {
+    const result = await weave({ seed: `other-voice-${i}`, others });
+    if (result.meta.basis === 'other') found = result;
+  }
+  assert.ok(found, 'expected at least one fate to grow from the other voice');
+  assert.equal(found.target.id, 'b');
+  assert.equal(found.meta.basisName, 'Bryn');
+  assert.match(found.narrative, /^Bryn said "/);
+});
+
+test('otherwise the fate grows from the answer just given', async () => {
+  const result = await weave({ seed: 'own-voice' });
+  assert.equal(result.meta.basis, 'self');
+  assert.match(result.narrative, /^You said "/);
+});
+
+test('the next question comes from the same family as the fate', async () => {
+  const result = await weave();
+  const family = familyById(result.meta.family);
+  const texts = family.questions.map((q) => q.q);
+  assert.ok(texts.includes(result.next_question));
+  assert.deepEqual(result.next_choices.length, 3);
+});
+
+test('the same answer and seed always weave the same fate', async () => {
+  const first = await weave();
+  const second = await weave();
+  assert.equal(first.fateId, second.fateId);
+});
+
+test('different answers reach many different fates', async () => {
+  const answers = [
+    'I take the ore.', 'I save them.', 'I walk away.', 'I light the lamp and look closer.',
+    'I hold the wall while it shakes.', 'I trust the voice.', 'I go deeper.', 'I turn back.',
+    'I share what I have.', 'I keep it all.', 'I lie about what I saw.', 'I tell the truth.',
+  ];
+  const ids = new Set();
+  for (const answer of answers) {
+    const result = await weave({ answer });
+    ids.add(result.fateId);
+  }
+  assert.ok(ids.size >= 5, `expected variety, got ${ids.size}`);
+});
+
+test('the keyword path still works when the model is unavailable', async () => {
+  const failing = async () => { throw new Error('offline'); };
+  const result = await weave({ embedder: failing });
+  assert.equal(result.meta.source, 'keywords');
+  assert.ok(effectById(result.fateId));
+  assert.ok(result.next_question.length > 10);
+});
+
+test('cosine similarity behaves', () => {
+  assert.equal(_internals.cosine([1, 0], [1, 0]), 1);
+  assert.equal(_internals.cosine([1, 0], [0, 1]), 0);
+  assert.equal(_internals.cosine([0, 0], [1, 1]), 0);
+});
+
+test('hashing is stable and spreads', () => {
+  assert.equal(_internals.hashString('abc'), _internals.hashString('abc'));
+  const seen = new Set();
+  for (let i = 0; i < 200; i += 1) seen.add(_internals.hashString(`answer ${i}`));
+  assert.ok(seen.size > 190);
+});

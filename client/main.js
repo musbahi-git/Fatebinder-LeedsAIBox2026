@@ -8,7 +8,8 @@
 
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
-import { weaveFate, summariseChronicle } from '../fate/engine.js';
+import { summariseChronicle } from '../fate/engine.js';
+import { weaveFateWithModel, warmModel } from '../fate/weaver.js';
 
 // ─────────────────────────────────────────────────────────────
 //  CONFIG — read from window.FATEBINDER_CONFIG (client/config.local.js)
@@ -190,6 +191,7 @@ let ws             = null;
 let myId           = null;
 let myName         = 'Miner_' + Math.floor(Math.random() * 1000);
 let otherPlayers   = {};
+const otherVoices  = {};   // the last thing each teammate said to the cave
 let chunks         = {};
 const CHUNK_SIZE   = 16;
 
@@ -197,6 +199,8 @@ let oreCount        = 0;
 let lastPingTime    = 0;
 let dilemmaActive   = false;   // true while fate modal is shown
 let currentQuestion = '';       // question text for the active modal
+let pendingFateQuestion = null; // question the weaver wrote for the next prompt
+let pendingFateChoices  = null; // its answers, if it supplied any
 let moralHistory    = [];       // local cache of past questions/answers
 let fateChronicle   = [];       // every fate woven this session, in order
 
@@ -359,7 +363,7 @@ document.addEventListener('keydown', e => {
     case 'ArrowLeft':  case 'KeyA': moveLeft     = true; break;
     case 'ArrowDown':  case 'KeyS': moveBackward = true; break;
     case 'ArrowRight': case 'KeyD': moveRight    = true; break;
-    case 'Space': if (controls.isLocked && onGround) { velocity.y = 7.0; onGround = false; } break;
+    case 'Space': if (controls.isLocked && onGround) { velocity.y = 7.0 * fateMods.jump; onGround = false; } break;
   }
 });
 document.addEventListener('keyup', e => {
@@ -404,9 +408,27 @@ function connect() {
     // ── FatePrompt ──────────────────────────────────────────────
     if (msg.FatePrompt) {
       const { question, choices } = msg.FatePrompt;
-      console.log('[FATE PROMPT] question:', question, '| choices:', choices);
-      currentQuestion = question;
-      showFateModal(question, choices);
+      // The cave asks what the weaver decided to ask, based on the last answer.
+      const asked = pendingFateQuestion || question;
+      const answers = pendingFateQuestion ? (pendingFateChoices || choices) : choices;
+      pendingFateQuestion = null;
+      pendingFateChoices = null;
+      console.log('[FATE PROMPT] question:', asked, '| choices:', answers);
+      currentQuestion = asked;
+      warmModel();
+      showFateModal(asked, answers);
+      return;
+    }
+
+    // ── FateStrike (a consequence that lands on one screen) ────
+    if (msg.FateStrike) {
+      const strike = msg.FateStrike;
+      if (strike.target_id === myId) {
+        applyFateStrike(strike);
+      } else {
+        const who = otherPlayers[strike.target_id]?.name || 'another miner';
+        showEchoNotification(`${who} takes the consequence: ${strike.label}`);
+      }
       return;
     }
 
@@ -442,6 +464,17 @@ function connect() {
         world_note: rf.effect?.world_note ?? '',
         timestamp:  Date.now(),
       });
+      // Remember a teammate's words. The cave sometimes grows the next fate
+      // out of them rather than out of whoever just spoke.
+      if (rf.player_id !== myId && rf.player_answer) {
+        otherVoices[rf.player_id] = {
+          id:      rf.player_id,
+          name:    otherPlayers[rf.player_id]?.name || rf.player_name || 'Another miner',
+          answer:  rf.player_answer,
+          question: rf.next_question || '',
+          at:      Date.now(),
+        };
+      }
       showEchoNotification(`Fate: ${rf.title} — ${rf.effect?.world_note ?? ''}`);
       return;
     }
@@ -677,15 +710,17 @@ async function submitFateQuestion(question, answer) {
   }
 
   try {
-    result = result ?? weaveFate({
+    result = result ?? await weaveFateWithModel({
       answer,
       question,
       actor:   { id: myId, name: myName },
       party,
       chronicle: fateChronicle,
+      others:    Object.values(otherVoices).filter((v) => Date.now() - v.at < 30 * 60 * 1000),
       seed:      myId ?? 'solo',
     });
-    console.log('[FATE] woven:', result.fateId, '->', result.target.name, result.reasoning);
+    console.log('[FATE] woven:', result.fateId, '->', result.target.name,
+      '|', result.meta?.source, result.meta?.family, result.meta?.pole);
   } catch (e) {
     console.error('[FATE] weave failed:', e);
     hudLog('The thread will not take. Answer again.');
@@ -694,6 +729,10 @@ async function submitFateQuestion(question, answer) {
 
   if (result.chronicle) fateChronicle = result.chronicle;
   moralHistory.push({ question, answer, title: result.title, timestamp: Date.now() });
+
+  // Hold the weaver's next question until the cave is ready to ask it.
+  pendingFateQuestion = result.next_question ?? null;
+  pendingFateChoices  = result.next_choices ?? result.effect?.suggested_choices ?? null;
 
   // Whoever the engine picked carries the consequence. Alone in the dark, that
   // is us, and the engine says so itself.
@@ -706,6 +745,10 @@ async function submitFateQuestion(question, answer) {
     effect_type:       result.effect.effect_type,
     effect_amount:     0,   // payload rides on the deltas, not a second channel
     suggested_choices: result.effect.suggested_choices,
+    local_kind:        result.effect.local_kind ?? '',
+    local_pole:        result.effect.local_pole ?? '',
+    local_magnitude:   result.effect.local_magnitude ?? 0,
+    local_duration:    result.effect.local_duration ?? 0,
   };
 
   console.log('[FATE] Sending ResolvedMoralChoice:', { player_id: targetId, title: result.title, effect: fateEffect });
@@ -764,7 +807,7 @@ function createMineParticles(pos) {
 // the voxel grid instead of raycasting meshes, which is far cheaper per frame.
 function voxelInReach() {
   camera.getWorldDirection(forwardVec);
-  for (let d = 0.4; d <= 8; d += 0.25) {
+  for (let d = 0.4; d <= 8 * fateMods.reach; d += 0.25) {
     const bx = Math.round(camera.position.x + forwardVec.x * d);
     const by = Math.round(camera.position.y + forwardVec.y * d);
     const bz = Math.round(camera.position.z + forwardVec.z * d);
@@ -780,7 +823,7 @@ document.addEventListener('mousedown', e => {
   for (const key in chunks) {
     for (const mesh of chunks[key].meshes) {
       const hits = raycaster.intersectObject(mesh);
-      if (hits.length > 0 && hits[0].distance < 8 && hits[0].distance < bestDst) {
+      if (hits.length > 0 && hits[0].distance < 8 * fateMods.reach && hits[0].distance < bestDst) {
         bestDst = hits[0].distance; best = hits[0]; bestChunk = chunks[key];
       }
     }
@@ -909,6 +952,216 @@ function bodyHits(x, y, z) {
 }
 
 // ─────────────────────────────────────────────────────────────
+//  FATE CONSEQUENCES
+//  The weaver decides which of the 500 fates lands on whom. These are the
+//  hands and eyes it changes: speed, weight, reach, light, sight, and the
+//  feel of the cave around the player who carries the consequence.
+// ─────────────────────────────────────────────────────────────
+const BASE_POINTER_SPEED = controls.pointerSpeed;
+
+function makeFateLayer(id, extra) {
+  const el = document.createElement('div');
+  el.id = id;
+  Object.assign(el.style, {
+    position: 'fixed',
+    inset: '0',
+    pointerEvents: 'none',
+    zIndex: '5',
+    opacity: '0',
+    transition: 'opacity 0.45s ease',
+  }, extra || {});
+  document.body.appendChild(el);
+  return el;
+}
+
+const fateTintEl     = makeFateLayer('fate-tint', { mixBlendMode: 'overlay' });
+const fateVignetteEl = makeFateLayer('fate-vignette', {
+  background: 'radial-gradient(ellipse at center, rgba(0,0,0,0) 30%, #000 100%)',
+});
+const fatePulseEl    = makeFateLayer('fate-pulse', { background: '#000' });
+const fateGrainEl    = makeFateLayer('fate-grain', {
+  backgroundRepeat: 'repeat',
+  opacity: '0',
+});
+{
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140">'
+    + '<filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch"/></filter>'
+    + '<rect width="140" height="140" filter="url(#n)" opacity="0.55"/></svg>';
+  fateGrainEl.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+const TINT_COLOURS = {
+  ember:  { crimson: '#ff3b1f', amber: '#ffa62b' },
+  brine:  { cyan: '#38d6ff', indigo: '#4b5bff' },
+  moss:   { jade: '#3ddc84', acid: '#b6ff2e' },
+  violet: { violet: '#a35bff', magenta: '#ff3bd0' },
+};
+
+const WHISPERS = {
+  plead: [
+    'Someone asks for water. There is none left.',
+    'A voice says your name, then thinks better of it.',
+    'Please, it says. Just this once.',
+    'Something small is crying two tunnels over.',
+  ],
+  mock: [
+    'Something laughs at the back of the tunnel.',
+    'The dark repeats your answer in a bad impression.',
+    'It says you were always this honest.',
+    'A voice mimics your breathing, slightly wrong.',
+  ],
+};
+
+function baseFateMods() {
+  return {
+    speed: 1, jump: 1, gravity: 1, reach: 1, lamp: 1, gloom: 1, fov: 1, sense: 1,
+    tremor: 0, tremorAxis: 'lateral', swayRoll: 0, swayPitch: 0,
+    invertLook: false, invertStride: false, blur: 0, tint: null,
+    vignette: 0, pulse: null, static: 0, mirror: null, whisper: null,
+    glitch: 0, lucid: null,
+  };
+}
+
+let fateMods = baseFateMods();
+const activeFates = new Map();
+let nextWhisperAt = 0;
+
+function applyFateKnob(kind, pole, mag) {
+  switch (kind) {
+    case 'stride':   fateMods.speed = mag; break;
+    case 'spring':   fateMods.jump = mag; break;
+    case 'weight':   fateMods.gravity = mag; break;
+    case 'reach':    fateMods.reach = mag; break;
+    case 'lamp':     fateMods.lamp = mag; break;
+    case 'gloom':    fateMods.gloom = mag; break;
+    case 'fov':      fateMods.fov = mag; break;
+    case 'sense':    fateMods.sense = mag; break;
+    case 'tremor':
+      fateMods.tremor = Math.max(fateMods.tremor, mag);
+      fateMods.tremorAxis = pole === 'vertical' ? 'vertical' : 'lateral';
+      break;
+    case 'sway':
+      if (pole === 'roll') fateMods.swayRoll = Math.max(fateMods.swayRoll, mag);
+      else fateMods.swayPitch = Math.max(fateMods.swayPitch, mag);
+      break;
+    case 'invert':
+      if (pole === 'look') fateMods.invertLook = true;
+      else fateMods.invertStride = true;
+      break;
+    case 'blur':     fateMods.blur = Math.max(fateMods.blur, mag); break;
+    case 'ember':
+    case 'brine':
+    case 'moss':
+    case 'violet': {
+      const colour = TINT_COLOURS[kind] && TINT_COLOURS[kind][pole];
+      if (colour) fateMods.tint = { color: colour, alpha: Math.min(0.5, mag) };
+      break;
+    }
+    case 'vignette': fateMods.vignette = Math.max(fateMods.vignette, mag); break;
+    case 'pulse':
+      fateMods.pulse = { amp: Math.min(0.55, mag), period: pole === 'heartbeat' ? 2.4 : 0.45 };
+      break;
+    case 'static':   fateMods.static = Math.max(fateMods.static, mag); break;
+    case 'mirror':   fateMods.mirror = pole; break;
+    case 'whisper':  fateMods.whisper = pole; break;
+    case 'glitch':   fateMods.glitch = Math.max(fateMods.glitch, mag); break;
+    case 'lucid':    fateMods.lucid = { type: pole, mul: mag }; break;
+    default: break; // vitality and fortune are applied by the server
+  }
+}
+
+function refreshFateStatics() {
+  helmetLight.intensity = 1.6 * fateMods.lamp;
+  helmetLight.distance = 26 * Math.max(0.35, fateMods.lamp);
+  scene.fog.near = Math.max(3, 12 * fateMods.gloom);
+  scene.fog.far = Math.max(20, 70 * fateMods.gloom);
+  camera.fov = Math.min(110, Math.max(55, 75 * fateMods.fov));
+  camera.updateProjectionMatrix();
+  controls.pointerSpeed = BASE_POINTER_SPEED * fateMods.sense * (fateMods.invertLook ? -1 : 1);
+  fateTintEl.style.backgroundColor = fateMods.tint ? fateMods.tint.color : 'transparent';
+  fateTintEl.style.opacity = fateMods.tint ? String(fateMods.tint.alpha) : '0';
+  fateVignetteEl.style.opacity = String(fateMods.vignette);
+  fateGrainEl.style.opacity = String(fateMods.static);
+}
+
+function recomputeFates() {
+  fateMods = baseFateMods();
+  for (const fate of activeFates.values()) {
+    applyFateKnob(fate.kind, fate.pole, fate.magnitude);
+  }
+  refreshFateStatics();
+}
+
+function applyFateStrike(strike) {
+  const now = performance.now();
+  const duration = Math.max(4, Number(strike.duration) || 20);
+  activeFates.set(`${strike.kind}:${strike.pole}:${now}`, {
+    kind: strike.kind,
+    pole: strike.pole,
+    magnitude: Number(strike.magnitude) || 0,
+    until: now + duration * 1000,
+    label: strike.label || '',
+  });
+  recomputeFates();
+  hudLog(`The cave answers: ${strike.label || strike.kind}`);
+  showEchoNotification(strike.label || 'The cave answers.');
+}
+
+function tickFates(now) {
+  let changed = false;
+  for (const [key, fate] of activeFates) {
+    if (now >= fate.until) {
+      activeFates.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) recomputeFates();
+
+  if (fateMods.whisper && now >= nextWhisperAt) {
+    const lines = WHISPERS[fateMods.whisper] || WHISPERS.plead;
+    hudLog(lines[Math.floor(now / 4200) % lines.length]);
+    nextWhisperAt = now + 4200;
+  }
+}
+
+function renderFateVisuals(now) {
+  const t = now / 1000;
+  let transform = '';
+  if (fateMods.tremor > 0) {
+    const amp = fateMods.tremor;
+    if (fateMods.tremorAxis === 'vertical') {
+      transform += `translateY(${Math.sin(t * 41) * amp}px) `;
+    } else {
+      transform += `translateX(${Math.sin(t * 37) * amp}px) `;
+    }
+  }
+  if (fateMods.swayRoll > 0) transform += `rotate(${Math.sin(t * 1.1) * fateMods.swayRoll}deg) `;
+  if (fateMods.swayPitch > 0) transform += `translateY(${Math.sin(t * 1.4) * fateMods.swayPitch * 2}px) `;
+  if (fateMods.mirror === 'flip') transform += 'scaleX(-1) ';
+  if (fateMods.mirror === 'roll') transform += 'rotate(180deg) ';
+  if (fateMods.glitch > 0 && Math.sin(t * 23) > 0.965) {
+    transform += `translate(${Math.sin(t * 91) * fateMods.glitch * 14}px, ${Math.cos(t * 77) * fateMods.glitch * 8}px) `;
+  }
+  renderer.domElement.style.transform = transform.trim();
+
+  let filter = '';
+  if (fateMods.blur > 0) filter += `blur(${fateMods.blur}px) `;
+  if (fateMods.lucid) {
+    filter += fateMods.lucid.type === 'contrast'
+      ? `contrast(${fateMods.lucid.mul}) `
+      : `saturate(${fateMods.lucid.mul}) `;
+  }
+  renderer.domElement.style.filter = filter.trim();
+
+  if (fateMods.pulse) {
+    const p = fateMods.pulse;
+    fatePulseEl.style.opacity = String(p.amp * (0.5 + 0.5 * Math.sin((t * 2 * Math.PI) / p.period)));
+  } else if (fatePulseEl.style.opacity !== '0') {
+    fatePulseEl.style.opacity = '0';
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
 //  RENDER LOOP
 // ─────────────────────────────────────────────────────────────
 function animate() {
@@ -918,6 +1171,8 @@ function animate() {
   prevTime = now;
 
   updateWorld();
+  tickFates(now);
+  renderFateVisuals(now);
 
   if (!spawned) {
     // Wait for the voxels, then take the nearest patch of open floor.
@@ -944,11 +1199,15 @@ function animate() {
       direction.z = Number(moveForward) - Number(moveBackward);
       direction.x = Number(moveRight) - Number(moveLeft);
       direction.normalize();
-      const speed = 50.0;
+      const speed = 50.0 * fateMods.speed;
       if (moveForward || moveBackward) velocity.z -= direction.z * speed * delta;
       if (moveLeft   || moveRight)    velocity.x -= direction.x * speed * delta;
       const planar = Math.hypot(velocity.x, velocity.z);
-      if (planar > 6) { velocity.x *= 6 / planar; velocity.z *= 6 / planar; }
+      const planarCap = 6 * fateMods.speed;
+      if (planar > planarCap) {
+        velocity.x *= planarCap / planar;
+        velocity.z *= planarCap / planar;
+      }
 
       // One axis at a time, so a wall stops you instead of swallowing you.
       camera.getWorldDirection(forwardVec);
@@ -956,8 +1215,9 @@ function animate() {
       forwardVec.normalize();
       rightVec.crossVectors(forwardVec, UP).normalize();
 
-      const dx = rightVec.x * -velocity.x * delta + forwardVec.x * -velocity.z * delta;
-      const dz = rightVec.z * -velocity.x * delta + forwardVec.z * -velocity.z * delta;
+      let dx = rightVec.x * -velocity.x * delta + forwardVec.x * -velocity.z * delta;
+      let dz = rightVec.z * -velocity.x * delta + forwardVec.z * -velocity.z * delta;
+      if (fateMods.invertStride) { dx = -dx; dz = -dz; }
 
       const nextX = camera.position.x + dx;
       if (bodyHits(nextX, camera.position.y, camera.position.z)) velocity.x = 0;
@@ -970,7 +1230,7 @@ function animate() {
       // Gravity, then settle onto whatever is underfoot. Hold still while the
       // ground below has not arrived, so nobody drops through unloaded space.
       if (chunkLoadedAt(camera.position.x, camera.position.y - 3, camera.position.z)) {
-        velocity.y = Math.max(velocity.y - GRAVITY * delta, -40);
+        velocity.y = Math.max(velocity.y - GRAVITY * fateMods.gravity * delta, -40);
         onGround = false;
         // Small steps, so a slow frame cannot skip straight through the floor.
         let remaining = velocity.y * delta;

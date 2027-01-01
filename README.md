@@ -59,31 +59,39 @@ be spotted and reached
 
 #### Fates
 
-Every third ore pickup the cave asks a question and one player answers it. What
-they say is read by the local model in `fate/` and turned into a consequence
-that lands on somebody else in the party. The player who answered usually walks
-away untouched while a crewmate pays for it.
+The first ore a player finds, and every third one after that, the cave asks a
+question. Answer it in your own words and the cave reads the answer and answers
+back with a consequence that lands on somebody in the party.
 
-How an answer is read:
+Reading the answer is done by a small model that runs in the browser: a
+22M-parameter sentence encoder, quantised to about 23MB, fetched from a public
+CDN the first time a question comes up and cached after that. It runs on WASM on
+the player's own machine, needs no API key and costs nothing to host. If it
+cannot load within five seconds the game falls back to scoring keywords, so a
+slow connection never stalls a session.
 
-- tokenised and scored across seven axes: mercy, greed, curiosity, aggression,
-  caution, sacrifice, defiance. Negation is handled, so "I won't share" does not
-  read as generosity.
-- matched against 24 archetypes by cosine similarity, with a small seeded jitter
-  so the same words do not always summon the same fate.
-- how forcefully it was said picks one of five severities: whispered, quiet,
-  plain, heavy, ruined.
+The model picks one of 25 families (stride, spring, weight, reach, lamp, gloom,
+tremor, sway, invert, blur, fov, sense, ember, brine, moss, violet, vignette,
+pulse, static, mirror, whisper, glitch, vitality, fortune, lucid), one of two
+directions in that family, one of five severities and one of two durations.
+25 x 2 x 5 x 2 is 500 fates, each with its own wording, length and payload, so
+no two answers resolve the same way.
 
-24 archetypes x 5 severities is 120 fates, and each one carries its own health
-and ore payload, so no two resolve the same way. The archetype also decides who
-it lands on: the weakest, the richest, or the strongest of the other players.
+Consequences are felt rather than only printed: the lamp shrinks, the fog closes
+in, the ground gets heavier, strides lengthen, controls invert, the view blurs or
+bleeds colour, whispers start, ore and health move. Health and ore are settled by
+the server so every HUD agrees; the rest is applied on the client that was struck.
 
-Every fate is narrated, naming who spoke, what the cave did, and who it happened
-to. Each one is appended to a chronicle so a session reads as one story rather
-than a pile of unrelated events, and `summariseChronicle` gives the recap.
+A fate lands on the weakest other player in the crew by default. Sometimes,
+roughly one in three, it builds on something a teammate said earlier in the
+session instead: the cave quotes them, develops what they said, and the effect
+follows them.
 
-The engine is plain JavaScript with no dependencies, no API keys and no network
-calls, and the same answer always produces the same fate. To run the tests:
+Every fate is narrated and appended to a chronicle, so a session reads as one
+story rather than a pile of unrelated events, and `summariseChronicle` gives the
+recap. The same answer always produces the same fate.
+
+To run the tests:
 
 ```
 node --test fate/
