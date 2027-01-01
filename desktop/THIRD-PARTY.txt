@@ -8,6 +8,8 @@ three.js 0.169.0 - MIT License
 all-MiniLM-L6-v2 (ONNX build by Xenova), part of the game server - Apache
   License 2.0
   https://huggingface.co/Xenova/all-MiniLM-L6-v2
+AndroidX Core and WebKit (Android app) - Apache License 2.0
+  https://github.com/androidx/androidx
 Electron (desktop builds) - MIT License, with Chromium's licences in
   LICENSES.chromium.html
   https://github.com/electron/electron

@@ -34,6 +34,9 @@ android {
     }
 
     buildTypes {
+        // A name of its own, so a test copy can sit beside the real one and
+        // never lays claim to the name registered with Google Play.
+        debug { applicationIdSuffix = '.test' }
         release {
             minifyEnabled = true
             shrinkResources = true
