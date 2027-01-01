@@ -1,6 +1,6 @@
 # Fatebinder: A 3D Multiplayer Roguelike Hackathon Game
 
-`This hackathon was plagued by some of the worst case scenarios, my laptop breaking and the university R/W filesystem thinking I was going to manifest ongoing fued with eduroam. Thankfully I had a desktop at home which I could use through the night. I have never been prouder of a hackathon submission.`
+`This hackathon was plagued by some of the worst case scenarios, my laptop breaking and the university R/W filesystem thinking I was going to manifest ongoing feud with eduroam. Thankfully I had a desktop at home which I could use through the night. I have never been prouder of a hackathon submission.`
 
 ## Overview
 
@@ -14,10 +14,10 @@ Players mine procedural Martian caves in first-person with VR support, with GenA
 
 ## Tech Stack
 
-### Backend (RusT)
+### Backend (Rust)
 
 - Tokio: Async runtime for concurrency
-- tokio-tungstenite: websockert support 
+- tokio-tungstenite: websocket support 
 - noise: perlin noise for procedural cave generation
 - nalgebra: 3d math for positions, collisions and physics
 - serde/serde.json: serialization for networking sync up
@@ -29,14 +29,14 @@ Players mine procedural Martian caves in first-person with VR support, with GenA
 - regular js
 
 ### Assets 
-- free mars voxels from kenny.nl and sketchfab
+- free mars voxels from kenney.nl and sketchfab
 - flat shaders (mostly just red tones for the mars aesthetic lol)
 - orbitron font for that retro hud look
 
 
 ## How to play
 
-### Core controlks
+### Core controls
 1. *WASD* to move around
 1. Mouse or VR direction to look around
 1. left click to mine
