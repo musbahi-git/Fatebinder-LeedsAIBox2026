@@ -72,7 +72,7 @@ function planarSpeed(vx, vz) {
  */
 export function stepBody(state, input = {}, dtRaw = 1 / 60, world = {}, mods = {}) {
   const dt = clamp(Number(dtRaw) || 0, 0, 0.1);
-  const cfg = { ...DEFAULTS, ...(mods.config || {}) };
+  const cfg = mods.config ? { ...DEFAULTS, ...mods.config } : DEFAULTS;
   const speedMod = Number.isFinite(mods.speed) ? mods.speed : 1;
   const jumpMod = Number.isFinite(mods.jump) ? mods.jump : 1;
   const gravityMod = Number.isFinite(mods.gravity) ? mods.gravity : 1;

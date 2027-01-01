@@ -39,11 +39,10 @@ test('walking accelerates and moves the body through the cave', async ({ page })
   await page.keyboard.down('w');
   await expect.poll(async () => {
     const body = (await snapshot(page)).body;
-    return Math.hypot(body.x - start.x, body.z - start.z);
-  }, { timeout: 15_000 }).toBeGreaterThan(0.2);
-
-  const moving = (await snapshot(page)).body;
-  expect(Math.hypot(moving.vx, moving.vz)).toBeGreaterThan(0.5);
+    const moved = Math.hypot(body.x - start.x, body.z - start.z);
+    const speed = Math.hypot(body.vx, body.vz);
+    return moved > 0.2 && speed > 0.5;
+  }, { timeout: 15_000 }).toBe(true);
   await page.keyboard.up('w');
 
   await expect.poll(async () => {

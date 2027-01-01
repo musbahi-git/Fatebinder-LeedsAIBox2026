@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -15,6 +15,7 @@ pub struct GameState {
     pub player_rooms: HashMap<Uuid, String>,
     pub rooms: HashMap<String, Vec<Uuid>>,
     pub room_chunk_deltas: HashMap<String, Vec<ChunkDelta>>,
+    dirty_rooms: HashSet<String>,
     pub moral_history: VecDeque<MoralChoice>,
     pub pending_fate_prompts: HashMap<Uuid, (String, Vec<String>)>,
     pub pending_next_question: HashMap<String, String>,
@@ -29,6 +30,7 @@ impl GameState {
             player_rooms: HashMap::new(),
             rooms: HashMap::new(),
             room_chunk_deltas: HashMap::new(),
+            dirty_rooms: HashSet::new(),
             moral_history: VecDeque::with_capacity(16),
             pending_fate_prompts: HashMap::new(),
             pending_next_question: HashMap::new(),
@@ -39,14 +41,26 @@ impl GameState {
         let player = Player::new(id, name);
         self.players.insert(id, player.clone());
         self.player_rooms.insert(id, room.clone());
+        self.dirty_rooms.insert(room.clone());
         self.rooms.entry(room).or_default().push(id);
         player
+    }
+
+    pub fn mark_room_dirty(&mut self, room: &str) {
+        self.dirty_rooms.insert(room.to_string());
+    }
+
+    pub fn room_dirty(&self, room: &str) -> bool {
+        self.dirty_rooms.contains(room)
     }
 
     pub fn move_player(&mut self, id: Uuid, pos: [f32; 3], rot: [f32; 2]) {
         if let Some(player) = self.players.get_mut(&id) {
             player.position = pos;
             player.rotation = rot;
+        }
+        if let Some(room) = self.player_rooms.get(&id) {
+            self.dirty_rooms.insert(room.clone());
         }
     }
 
@@ -100,6 +114,7 @@ impl GameState {
     }
 
     pub fn snapshot_room(&mut self, room: &str) -> StateSyncData {
+        self.dirty_rooms.remove(room);
         let mut room_players = HashMap::new();
         if let Some(player_ids) = self.rooms.get(room) {
             for id in player_ids {
@@ -115,8 +130,17 @@ impl GameState {
     pub fn remove_player(&mut self, id: Uuid) {
         self.players.remove(&id);
         if let Some(room) = self.player_rooms.remove(&id) {
+            let mut empty = false;
             if let Some(room_players) = self.rooms.get_mut(&room) {
                 room_players.retain(|&p_id| p_id != id);
+                empty = room_players.is_empty();
+            }
+            if empty {
+                self.rooms.remove(&room);
+                self.room_chunk_deltas.remove(&room);
+                self.dirty_rooms.remove(&room);
+            } else {
+                self.dirty_rooms.insert(room);
             }
         }
     }
@@ -139,6 +163,7 @@ impl GameState {
     /// Apply a named effect to a player (hp_gain, hp_loss, ore_gain, ore_loss, world_event).
     pub fn apply_effect(&mut self, player_id: Uuid, effect_type: &str, amount: i32) {
         let Some(player) = self.players.get_mut(&player_id) else { return };
+        let room = self.player_rooms.get(&player_id).cloned();
         match effect_type {
             "hp_gain" => {
                 player.health = (player.health + amount as u32).min(100);
@@ -162,6 +187,9 @@ impl GameState {
             other => {
                 tracing::warn!(?player_id, effect_type = other, "Unknown effect type");
             }
+        }
+        if let Some(room) = room {
+            self.dirty_rooms.insert(room);
         }
     }
 

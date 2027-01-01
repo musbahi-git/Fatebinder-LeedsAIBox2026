@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, RwLock};
+use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use tracing::info;
 use uuid::Uuid;
@@ -71,13 +72,43 @@ pub async fn run() -> Result<()> {
     let ticker_registry = registry.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(33));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut ticks: u64 = 0;
         loop {
             interval.tick().await;
+            ticks = ticks.wrapping_add(1);
+            let heartbeat = ticks % 150 == 0;
             let mut state_lock = ticker_state.write().await;
+            if state_lock.rooms.is_empty() {
+                continue;
+            }
             let registry_lock = ticker_registry.read().await;
             let active_rooms: Vec<String> = state_lock.rooms.keys().cloned().collect();
 
             for room in active_rooms {
+                // Do not clear a room's pending state before every player in
+                // it has a live sender. A player is briefly between joining
+                // and registering their channel.
+                let ready = state_lock.rooms.get(&room).map(|players| {
+                    !players.is_empty() && players.iter().all(|uuid| registry_lock.contains_key(uuid))
+                }).unwrap_or(false);
+                if !ready {
+                    continue;
+                }
+
+                // Only build and clone a snapshot when the room changed, when
+                // there are block edits to deliver, or on a slow heartbeat.
+                // An idle cave should not cost 30 snapshots a second.
+                let dirty = state_lock.room_dirty(&room);
+                let has_deltas = state_lock
+                    .room_chunk_deltas
+                    .get(&room)
+                    .map(|d| !d.is_empty())
+                    .unwrap_or(false);
+                if !dirty && !has_deltas && !heartbeat {
+                    continue;
+                }
+
                 let snapshot = state_lock.snapshot_room(&room);
                 let sync_msg = ServerMessage::StateSync(snapshot);
 
@@ -220,6 +251,7 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 player.health = player.health.saturating_sub(10);
                             }
                         }
+                        state_lock.mark_room_dirty(&current_room);
 
                         state_lock.record_moral_choice(MoralChoice {
                             player_id: client_id,
@@ -289,6 +321,7 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             let new_ore = ((player.ore_count as f32) * effect.ore_multiplier).round().max(0.0) as u32;
                             player.ore_count = new_ore;
                         }
+                        state_lock.mark_room_dirty(&current_room);
 
                         // Record in moral history against the player who spoke.
                         state_lock.record_moral_choice(MoralChoice {

@@ -44,7 +44,6 @@ let deedProgress    = createProgress();
 let gear            = gearFrom(deedProgress);
 let spawnY          = null;
 let deedClock       = 0;
-let lastPingTime    = 0;
 let dilemmaActive   = false;   // true while fate modal is shown
 let currentQuestion = '';       // question text for the active modal
 let pendingFateQuestion = null; // question the weaver wrote for the next prompt
@@ -233,6 +232,7 @@ syncSettingsUI();
 //  PROCEDURAL WORLD
 // ─────────────────────────────────────────────────────────────
 const voxelGeometry = new THREE.BoxGeometry(1, 1, 1);
+const voxelDummy = new THREE.Object3D();
 // The server owns the world. 0 = empty, 1 = wall, 2 = ore, 3 = gem.
 const VOXEL_MATERIALS = [
   null,
@@ -241,6 +241,7 @@ const VOXEL_MATERIALS = [
   new THREE.MeshLambertMaterial({ color: 0x4fe3ff, emissive: 0x0a4a55 }),
 ];
 const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
+const voxelVisible = new Uint8Array(CHUNK_VOLUME);
 
 class Chunk {
   constructor(cx, cy, cz) {
@@ -270,32 +271,58 @@ class Chunk {
   buildMesh() {
     for (const m of this.meshes) { scene.remove(m); m.dispose(); }
     this.meshes = [];
+    const voxels = this.voxels;
+
+    // A block with all six neighbours solid can never be seen. Leaving those
+    // blocks out of the instance buffer removes most of the cave's hidden
+    // geometry. Chunk-edge blocks stay visible because their far neighbour is
+    // not in this chunk; a rebuild after any break restores exposed blocks.
+    const solidLocal = (x, y, z) => (
+      x >= 0 && x < CHUNK_SIZE && y >= 0 && y < CHUNK_SIZE && z >= 0 && z < CHUNK_SIZE
+      && voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] >= 1
+    );
+    const buried = (x, y, z) => (
+      solidLocal(x - 1, y, z) && solidLocal(x + 1, y, z)
+      && solidLocal(x, y - 1, z) && solidLocal(x, y + 1, z)
+      && solidLocal(x, y, z - 1) && solidLocal(x, y, z + 1)
+    );
+
+    voxelVisible.fill(0);
     const counts = [0, 0, 0];
-    for (let i = 0; i < this.voxels.length; i++) {
-      const t = this.voxels[i];
-      if (t >= 1 && t <= 3) counts[t - 1]++;
+    for (let z = 0; z < CHUNK_SIZE; z++) {
+      for (let y = 0; y < CHUNK_SIZE; y++) {
+        for (let x = 0; x < CHUNK_SIZE; x++) {
+          const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
+          const t = voxels[idx];
+          if (t < 1 || t > 3 || buried(x, y, z)) continue;
+          voxelVisible[idx] = 1;
+          counts[t - 1]++;
+        }
+      }
     }
     if (counts[0] + counts[1] + counts[2] === 0) return;
+
     const built = [null, null, null];
     for (let t = 0; t < 3; t++) {
       if (counts[t] === 0) continue;
       built[t] = new THREE.InstancedMesh(voxelGeometry, VOXEL_MATERIALS[t + 1], counts[t]);
       built[t].userData.voxelType = t + 1;
     }
-    const dummy = new THREE.Object3D();
+
     const placed = [0, 0, 0];
     for (let z = 0; z < CHUNK_SIZE; z++) {
       for (let y = 0; y < CHUNK_SIZE; y++) {
         for (let x = 0; x < CHUNK_SIZE; x++) {
-          const t = this.voxels[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE];
-          if (t < 1 || t > 3) continue;
-          dummy.position.set(
+          const idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
+          if (!voxelVisible[idx]) continue;
+          const t = voxels[idx];
+          voxelDummy.position.set(
             this.cx * CHUNK_SIZE + x,
             this.cy * CHUNK_SIZE + y,
             this.cz * CHUNK_SIZE + z,
           );
-          dummy.updateMatrix();
-          built[t - 1].setMatrixAt(placed[t - 1]++, dummy.matrix);
+          voxelDummy.updateMatrix();
+          built[t - 1].setMatrixAt(placed[t - 1]++, voxelDummy.matrix);
         }
       }
     }
@@ -319,10 +346,14 @@ class Chunk {
   }
 }
 
-function updateWorld() {
+let worldCx = NaN, worldCy = NaN, worldCz = NaN;
+
+function updateWorld(force = false) {
   const pcx = Math.floor(camera.position.x / CHUNK_SIZE);
   const pcy = Math.floor(camera.position.y / CHUNK_SIZE);
   const pcz = Math.floor(camera.position.z / CHUNK_SIZE);
+  if (!force && pcx === worldCx && pcy === worldCy && pcz === worldCz) return;
+  worldCx = pcx; worldCy = pcy; worldCz = pcz;
   const activeChunks = new Set();
   for (let x = -1; x <= 1; x++) {
     for (let y = -1; y <= 1; y++) {
@@ -388,6 +419,7 @@ document.addEventListener('keyup', e => {
 // ─────────────────────────────────────────────────────────────
 let retries = 0;
 let hasConnected = false;
+let lastMoveX = NaN, lastMoveY = NaN, lastMoveZ = NaN;
 const RETRY_DELAYS = [2000, 4000, 8000, 15000, 30000];
 
 function connect() {
@@ -404,7 +436,8 @@ function connect() {
     retries = 0;
     document.getElementById('hud-room').innerText = `Room: ${ROOM_ID}`;
     ws.send(JSON.stringify({ Join: { room_id: ROOM_ID, name: myName } }));
-    setInterval(() => { lastPingTime = performance.now(); }, 1000);
+    lastMoveX = lastMoveY = lastMoveZ = NaN;
+    updateWorld(true);
   };
 
   ws.onmessage = (event) => {
@@ -484,14 +517,17 @@ function connect() {
     // ── StateSync ───────────────────────────────────────────────
     if (msg.StateSync) {
       const sync = msg.StateSync;
-      for (const [uuid, pData] of Object.entries(sync.players)) {
+      let crewCount = 0;
+      for (const uuid in sync.players) {
+        const pData = sync.players[uuid];
+        crewCount += 1;
         if (uuid === myId) {
           const nextOre = pData.ore_count ?? oreCount;
           if (nextOre !== oreCount) {
             oreCount = nextOre;
             recordDeedEvent({ type: 'ore', value: oreCount });
+            hudOreEl.textContent = `Ore: ${oreCount}`;
           }
-          document.getElementById('hud-ore').innerText = `Ore: ${oreCount}`;
           continue;
         }
         if (!otherPlayers[uuid]) {
@@ -523,9 +559,10 @@ function connect() {
           delete otherPlayers[uuid];
         }
       }
-      document.getElementById('hud-ping').innerText = `Crew: ${Object.keys(sync.players).length}`;
+      const crewText = `Crew: ${crewCount}`;
+      if (hudCrewEl.textContent !== crewText) hudCrewEl.textContent = crewText;
 
-      if (sync.chunk_deltas) {
+      if (sync.chunk_deltas && sync.chunk_deltas.length > 0) {
         const grouped = new Map();
         for (const d of sync.chunk_deltas) {
           const key = `${d.chunk_x},${d.chunk_y},${d.chunk_z}`;
@@ -1121,6 +1158,8 @@ async function submitFateQuestion(question, answer) {
 setInterval(() => {
   if (ws && ws.readyState === WebSocket.OPEN && controls.isLocked) {
     const p = camera.position;
+    if (p.x === lastMoveX && p.y === lastMoveY && p.z === lastMoveZ) return;
+    lastMoveX = p.x; lastMoveY = p.y; lastMoveZ = p.z;
     ws.send(JSON.stringify({ Move: { position: [p.x, p.y, p.z], rotation: [0, 0] } }));
   }
 }, 100);
@@ -1249,6 +1288,8 @@ let downedUntil     = 0;
 let downedTilt      = 0;
 
 const crosshairEl = document.getElementById('crosshair');
+const hudOreEl = document.getElementById('hud-ore');
+const hudCrewEl = document.getElementById('hud-ping');
 
 // The server owns the voxels, so ask it rather than guessing at noise.
 function solidAt(bx, by, bz) {
@@ -1516,6 +1557,9 @@ function tickFates(now) {
   }
 }
 
+let lastCanvasTransform = null;
+let lastCanvasFilter = null;
+
 function renderFateVisuals(now) {
   const t = now / 1000;
   let transform = '';
@@ -1544,7 +1588,11 @@ function renderFateVisuals(now) {
   if (fateMods.glitch > 0 && Math.sin(t * 23) > 0.965) {
     transform += `translate(${Math.sin(t * 91) * fateMods.glitch * 14}px, ${Math.cos(t * 77) * fateMods.glitch * 8}px) `;
   }
-  renderer.domElement.style.transform = transform.trim();
+  const nextTransform = transform.trim();
+  if (nextTransform !== lastCanvasTransform) {
+    renderer.domElement.style.transform = nextTransform;
+    lastCanvasTransform = nextTransform;
+  }
 
   let filter = '';
   if (fateMods.blur > 0) filter += `blur(${fateMods.blur}px) `;
@@ -1553,7 +1601,11 @@ function renderFateVisuals(now) {
       ? `contrast(${fateMods.lucid.mul}) `
       : `saturate(${fateMods.lucid.mul}) `;
   }
-  renderer.domElement.style.filter = filter.trim();
+  const nextFilter = filter.trim();
+  if (nextFilter !== lastCanvasFilter) {
+    renderer.domElement.style.filter = nextFilter;
+    lastCanvasFilter = nextFilter;
+  }
 
   if (fateMods.pulse) {
     const p = fateMods.pulse;
@@ -1780,12 +1832,22 @@ window.__fatebinder = {
   injectStrike: (strike) => handleFateStrike(strike),
   speak: (text) => queueCaveVoice(text),
   skipCutscene: () => endCutscene(),
-  // Turn the view towards the nearest solid block. Used by the browser test
+  // Turn the view towards a solid line in the cave. Used by the browser test
   // so mining can be exercised through the real click path without depending
   // on where a random cave spawn happens to look.
   aimAtSolid: () => {
     const origin = camera.position.clone();
     const dir = new THREE.Vector3();
+    const limit = 8 * fateMods.reach - 0.2;
+    const rockAt = (bx, by, bz) => {
+      const size = CHUNK_SIZE;
+      const chunk = chunks[`${Math.floor(bx / size)},${Math.floor(by / size)},${Math.floor(bz / size)}`];
+      if (!chunk) return false;
+      const lx = bx - Math.floor(bx / size) * size;
+      const ly = by - Math.floor(by / size) * size;
+      const lz = bz - Math.floor(bz / size) * size;
+      return chunk.voxels[lx + ly * size + lz * size * size] === 1;
+    };
     for (const pitch of [0, -0.35, 0.35, -0.7, 0.7]) {
       for (let step = 0; step < 24; step += 1) {
         const yaw = (step / 24) * Math.PI * 2;
@@ -1794,11 +1856,20 @@ window.__fatebinder = {
           Math.sin(pitch),
           -Math.cos(yaw) * Math.cos(pitch),
         ).normalize();
-        for (let d = 0.6; d <= 8 * fateMods.reach; d += 0.25) {
+        // Pick plain rock with more rock behind it. A held pick then has
+        // something to bite without an ore find opening a fate question.
+        let lastRock = null;
+        let rocks = 0;
+        for (let d = 0.6; d <= limit; d += 0.25) {
           const bx = Math.round(origin.x + dir.x * d);
           const by = Math.round(origin.y + dir.y * d);
           const bz = Math.round(origin.z + dir.z * d);
-          if (solidAt(bx, by, bz)) {
+          if (!rockAt(bx, by, bz)) continue;
+          const key = `${bx},${by},${bz}`;
+          if (key === lastRock) continue;
+          lastRock = key;
+          rocks += 1;
+          if (rocks >= 2) {
             camera.lookAt(origin.x + dir.x * d, origin.y + dir.y * d, origin.z + dir.z * d);
             return true;
           }
