@@ -1,0 +1,19 @@
+# The game server and the page that talks to it. The server is the only piece
+# that costs anything: free instances sleep when nobody is playing.
+services:
+  - type: web
+    name: fatebinder-2066-server
+    runtime: rust
+    plan: free
+    region: frankfurt
+    buildCommand: cargo build --release -p fatebinder-server
+    startCommand: ./target/release/fatebinder-server
+
+  - type: web
+    name: fatebinder-2066
+    runtime: static
+    buildCommand: sh scripts/render-config.sh
+    staticPublishPath: ./
+    envVars:
+      - key: GAME_SERVER_URL
+        value: ${fatebinder-2066-server.url}

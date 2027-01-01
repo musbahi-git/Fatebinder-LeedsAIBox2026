@@ -219,7 +219,10 @@ scene.add(dirLight);
 
 const controls = new PointerLockControls(camera, document.body);
 const instructions = document.getElementById('instructions');
-instructions.addEventListener('click', () => controls.lock());
+instructions.addEventListener('click', () => {
+  if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
+  controls.lock();
+});
 controls.addEventListener('lock',   () => { instructions.style.display = 'none'; });
 controls.addEventListener('unlock', () => { instructions.style.display = 'flex';  });
 
@@ -362,10 +365,14 @@ document.addEventListener('keyup', e => {
 // ─────────────────────────────────────────────────────────────
 //  WEBSOCKET + MESSAGE DISPATCHER
 // ─────────────────────────────────────────────────────────────
+let retries = 0;
+let hasConnected = false;
+const RETRY_DELAYS = [2000, 4000, 8000, 15000, 30000];
+
 function connect() {
   // The game server listens on port 4000. Match the page's protocol: an https
-  // page (the BrowserPod portal) needs wss, a plain http page needs ws. Set
-  // WS_URL in client/config.local.js to point somewhere else entirely.
+  // page needs wss, a plain http page needs ws. Set WS_URL in client/config.js
+  // to point somewhere else entirely.
   const wsHost   = window.location.hostname;
   const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const wsUrl    = CFG.WS_URL || `${wsScheme}://${wsHost}:4000`;
@@ -374,6 +381,8 @@ function connect() {
 
   ws.onopen = () => {
     console.log('[WS] Connected to server');
+    hasConnected = true;
+    retries = 0;
     document.getElementById('hud-room').innerText = `Room: ${ROOM_ID}`;
     ws.send(JSON.stringify({ Join: { room_id: ROOM_ID, name: myName } }));
     setInterval(() => { lastPingTime = performance.now(); }, 1000);
@@ -521,8 +530,16 @@ function connect() {
   };
 
   ws.onclose = () => {
+    // A hosted server sleeps when nobody is using it, and every reconnection
+    // wakes it again. So only retry while somebody is actually playing, or on
+    // the first load where a cold start looks exactly like a failure.
+    const worthRetrying = controls.isLocked || !hasConnected;
+    if (!worthRetrying || retries >= RETRY_DELAYS.length) {
+      document.getElementById('hud-room').innerText = 'Disconnected. Click to rejoin.';
+      return;
+    }
     document.getElementById('hud-room').innerText = 'Disconnected. Retrying…';
-    setTimeout(connect, 3000);
+    setTimeout(connect, RETRY_DELAYS[retries++]);
   };
 }
 

@@ -133,11 +133,11 @@ window.FATEBINDER_CONFIG = { WS_URL: 'wss://your-server.example' };
 
 Two free ways to get that address:
 
-- Render runs Rust directly from the repo. Build command `cargo build --release`,
-  start command `./target/release/fatebinder-server`. It passes `PORT` in for you.
-  The free plan gives 750 instance hours a month and sleeps after fifteen minutes
-  without traffic, so the first visit after a quiet spell waits about a minute.
-  Seven dollars a month keeps it awake.
+- Render runs Rust directly from the repo, and `render.yaml` already describes both
+  services, so a Blueprint deploy is mostly clicking through. Render passes `PORT`
+  in for you. The free plan gives 750 instance hours a month and sleeps after
+  fifteen minutes without traffic, so the first visit after a quiet spell waits
+  about a minute. Seven dollars a month keeps it awake.
 - Your own machine plus a tunnel, if you would rather not pay or wait. Run the
   server and static files as above, then expose them with something like a
   Cloudflare or Tailscale tunnel. Free, no cold start, but only up while the
@@ -145,4 +145,8 @@ Two free ways to get that address:
 
 Either way the static files need a home too: GitHub Pages serves this repo as-is.
 Whichever host you use, put its https address in `client/config.js` as `wss://`
-before you publish.
+before you publish. On Render the static build writes that file for you from the
+server's address.
+
+The page only reconnects while someone is playing, or on a first load that might
+be a cold start. An idle tab left open will not keep waking a sleeping server.
