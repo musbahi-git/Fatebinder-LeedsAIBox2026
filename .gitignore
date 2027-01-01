@@ -7,3 +7,10 @@ developer_notes.md
 # Local FateBinder config (contains keys) - DO NOT COMMIT
 config/fate_local_config.js
 client/config.local.js
+
+# build output
+/target/
+
+# ide and local tooling
+.vs/
+.claude/
