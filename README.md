@@ -89,9 +89,28 @@ node --test fate/deeds.test.mjs
 ### Multiplayer
 - *Enter alone* opens a private cave; *Enter with others* joins the open one, or whichever cave name you type
 - each cave is dug separately and closes over once the last miner leaves
+- a dropped connection keeps its cave, ore and health for ten minutes, because phones drop theirs all the time
 - nothing connects until somebody presses a button, so an open tab never wakes a sleeping server
 - raw WebSockets with an authoritative server that only sends what changed
 - sync positions, rotations, voxel changes, health and inventory
+
+#### Keeping it decent
+
+Strangers can read each other's names and answers, so shared caves come with a
+few rules. People agree to them once (`rules.html`), and `privacy.html` says what
+is kept and for how long.
+
+- slurs, sexual words, strong swearing, links and phone numbers are starred out before anybody else sees them
+- the menu has *People and reports*: report somebody, or block them so that nothing they say or do arrives
+- a block lasts, because each copy of the game makes up a random number for itself and the server shows others a code worked out from it
+- three different people reporting the same player stops everybody hearing them until the server restarts
+
+Reports go to the server's log. Two optional settings on the server do more:
+
+- `REPORT_WEBHOOK`: an address to send each report to as well. A Discord or Slack webhook works as it is.
+- `QUIET_TAGS`: the codes of players nobody should hear from again, separated by commas. The code is in brackets after the name in each report.
+
+The rules are in `server/src/game/conduct.rs` and `client/conduct.js`.
 
 #### Fates
 
@@ -228,6 +247,24 @@ node desktop/smoke.mjs desktop path/to/Fatebinder.exe
 node desktop/smoke.mjs web http://localhost:8080/
 ```
 
+## Android
+
+`android/` is a small app around the same files. It fills the screen, answers the
+Back button, and lends the game the phone's own voice. Answers are still read on
+the server, so the app is a few megabytes and needs a connection.
+
+```
+export JAVA_HOME=... ANDROID_HOME=...        # JDK 17 or later, and SDK platform 36
+node desktop/build.mjs android               # dist/*.aab for Google Play, *.apk for a phone
+node desktop/build.mjs android-debug         # one a test can look inside
+node android/smoke.mjs dist/fatebinder-android-1.3.0-debug.apk
+```
+
+The release build is signed when `android/keystore.properties` says where the
+upload key is: `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Keep
+both out of the repo. The smoke test plays the first minutes by thumb on whatever
+phone or emulator `adb` can see, and the Android workflow does the same on GitHub.
+
 ## Tests
 
 The fate engine, narration, physics and controls have Node tests:
@@ -250,5 +287,6 @@ npm run test:e2e
 They start both servers if they are not already running, then walk, jump, mine,
 hold the pick, take a fate, check the narration card and the downed state, change
 the settings and reload, listen for sound and speech, meet another miner in a
-shared cave, and stage a cutscene through to its skip. One of
+shared cave, report and block somebody, drop the connection and come back, and
+stage a cutscene through to its skip. One of
 them plays by touch.

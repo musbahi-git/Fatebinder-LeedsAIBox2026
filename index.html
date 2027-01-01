@@ -246,7 +246,7 @@
         .pause-eyebrow { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.26em; text-transform: uppercase; color: #ff8a3d; margin-bottom: 8px; }
         .pause-title { font-family: var(--serif); font-size: 30px; color: #ffe0b8; margin: 0 0 22px; font-weight: 400; }
         #pause-resume {
-            width: 100%; padding: 13px; margin-bottom: 24px;
+            width: 100%; padding: 13px; margin-bottom: 10px;
             font-family: var(--mono); font-size: 12px; font-weight: 700;
             letter-spacing: 0.1em; text-transform: uppercase;
             background: var(--ember); color: #170500; border: none; border-radius: 3px; cursor: pointer;
@@ -255,11 +255,14 @@
         #pause-resume:hover { background: #ff8a45; }
         .pause-cave { font-family: var(--mono); font-size: 11px; color: #c9a58c; margin: -16px 0 20px; }
         .pause-actions { display: flex; gap: 10px; margin-top: 20px; }
+        #pause .pause-actions { margin: 0 0 20px; }
         .pause-btn {
             flex: 1; padding: 11px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
             color: #ffbc8a; background: rgba(255, 106, 31, 0.08); cursor: pointer;
             border: 1px solid rgba(255, 106, 31, 0.36); border-radius: 3px; transition: background 0.2s ease;
         }
+        .pause-btn.rules-agree { background: var(--ember); border-color: var(--ember); color: #170500; font-weight: 700; }
+        .pause-btn.rules-agree:hover { background: #ff8a45; color: #170500; }
         .pause-btn:hover { background: rgba(255, 106, 31, 0.24); color: #fff0df; }
         .setting-note { display: block; margin-top: 4px; font-family: var(--serif); font-size: 12px; line-height: 1.4; letter-spacing: 0; text-transform: none; color: #a88570; }
         .setting-row {
@@ -381,10 +384,10 @@
         @media (max-height: 720px) {
             .pause-box { padding: 20px 28px 18px; }
             .pause-title { font-size: 25px; margin-bottom: 18px; }
-            #pause-resume { padding: 11px; margin-bottom: 14px; }
+            #pause-resume { padding: 11px; }
             .setting-row { padding: 6px 0; }
             .pause-controls { display: none; }
-            .pause-actions { margin-top: 14px; }
+            #pause .pause-actions { margin-bottom: 14px; }
         }
         @media (max-width: 620px) {
             #deed-panel { display: none; }
@@ -545,6 +548,11 @@
             <h2 class="pause-title">Paused</h2>
             <div class="pause-cave" id="pause-cave"></div>
             <button id="pause-resume">Return to the cave</button>
+            <div class="pause-actions">
+                <button class="pause-btn" id="pause-people" type="button">People and reports</button>
+                <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
+                <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
+            </div>
 
             <div class="setting-row">
                 <label class="setting-label" for="set-sens">Look sensitivity</label>
@@ -591,11 +599,6 @@
                 <span><b>Menu</b> Esc</span>
             </div>
             <p class="setting-note">Some of the cave's lines were written by Llama 3.2. Built with Llama.</p>
-            <div class="pause-actions">
-                <button class="pause-btn" id="pause-people" type="button">People and reports</button>
-                <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
-                <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
-            </div>
         </div>
     </div>
 

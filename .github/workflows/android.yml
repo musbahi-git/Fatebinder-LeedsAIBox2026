@@ -1,10 +1,7 @@
 name: Android
 
-on:
-  workflow_dispatch:
-  push:
-    branches: [main, android]
-    paths: ['android/**', 'client/**', 'index.html', '.github/workflows/android.yml']
+# Started by hand, from the Actions tab.
+on: workflow_dispatch
 
 permissions:
   contents: read
