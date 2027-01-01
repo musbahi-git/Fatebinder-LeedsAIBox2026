@@ -1024,7 +1024,10 @@ function animate() {
   aimClock += delta;
   if (aimClock > 0.12) {
     aimClock = 0;
-    crosshairEl.classList.toggle('can-mine', controls.isLocked && !dilemmaActive && voxelInReach());
+    // No reticle over the start screen, and none while a fate is being decided.
+    const aiming = controls.isLocked && !dilemmaActive;
+    crosshairEl.style.display = controls.isLocked ? 'block' : 'none';
+    crosshairEl.classList.toggle('can-mine', aiming && voxelInReach());
   }
 
   renderer.render(scene, camera);
