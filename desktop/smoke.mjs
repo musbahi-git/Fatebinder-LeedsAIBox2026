@@ -95,32 +95,19 @@ await step('the cave asks about the first ore', async () => {
   await game.evaluate(() => window.__socket.send(JSON.stringify({ Mine: window.__seen.ores[0] })));
   await game.locator('#fate-modal.show').waitFor();
 });
-await step('the bundled model reads the answer', async () => {
-  const status = () => game.evaluate(async () => {
-    const { modelStatus } = await import(new URL('fate/weaver.js', document.baseURI).href);
-    return modelStatus();
-  });
-  for (let now = await status(); now.state !== 'ready'; now = await status()) {
-    if (now.state === 'failed') throw new Error(now.error);
-    await page.waitForTimeout(250);
-  }
+await step('the server reads the answer', async () => {
   await game.locator('#fate-answer').fill('I would put out every lamp and leave them in the dark.');
   await game.locator('#fate-answer').press('Enter');
   await game.waitForFunction(() => window.__seen.strikes.length > 0);
+  const how = await game.evaluate(() => window.__fatebinder.snapshot().lastReading);
+  if (how !== 'model') throw new Error(`read by ${how}`);
   return game.evaluate(() => {
-    const { kind, pole, tier, note } = window.__seen.strikes[0];
-    return { kind, pole, tier, note };
+    const { kind, pole, tier, note, cave_line } = window.__seen.strikes[0];
+    return { kind, pole, tier, note, cave_line };
   });
 });
 await page.waitForTimeout(1500);
 await shoot('fate');
-await step('an answer with no obvious words is still understood', () => game.evaluate(async () => {
-  const { weaveFateWithModel } = await import(new URL('fate/weaver.js', document.baseURI).href);
-  const { meta, effect } = await weaveFateWithModel({ answer: 'He could hardly see his own fingers by the end.', actor: { id: 'a', name: 'A' } });
-  if (meta.source === 'keywords') throw new Error('read by keyword');
-  return { source: meta.source, kind: effect.local_kind };
-}));
-
 console.log('addresses outside the build:', outside.length ? outside : 'none');
 console.log('errors:', errors.length ? errors : 'none');
 if (app) {

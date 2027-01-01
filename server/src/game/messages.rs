@@ -9,6 +9,8 @@ pub enum ClientMessage {
     Move { position: [f32; 3], rotation: [f32; 2] },
     Mine { chunk_x: i32, chunk_y: i32, chunk_z: i32, x: usize, y: usize, z: usize },
     RequestChunk { chunk_x: i32, chunk_y: i32, chunk_z: i32 },
+    /// Ask what an answer means. The id comes back on the reply.
+    ReadAnswer { id: u32, text: String },
     ResolvedMoralChoice {
         player_id: Uuid,
         title: String,
@@ -87,6 +89,9 @@ pub enum ServerMessage {
     ChunkData { chunk: [i32; 3], voxels: Vec<u8> },
     ChunkDelta { chunk: [i32; 3], changes: Vec<[u8; 4]> },
     FatePrompt { question: String, choices: Vec<String> },
+    /// How close an answer came to each fate family and, keyed "family:pole",
+    /// to each way it can turn. Empty when the answer could not be read.
+    AnswerRead { id: u32, families: HashMap<String, f32>, poles: HashMap<String, f32> },
     /// A consequence that lands on one player's own client: controls, sight,
     /// light, the feel of the cave. Everyone sees it, only the target feels it.
     FateStrike {
@@ -116,6 +121,9 @@ pub enum ServerMessage {
         tier: u8,
         #[serde(default)]
         note: String,
+        /// The cave's own line for the answer behind this, if it has one.
+        #[serde(default)]
+        cave_line: String,
     },
     ResolvedFate {
         player_id: Uuid,

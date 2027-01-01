@@ -7,7 +7,7 @@ resolver = "2"
 version = "1.0.0"
 edition = "2021"
 
+# No link-time optimisation: the model's library is large, and it takes many
+# minutes on a free build machine.
 [profile.release]
-lto = true
-codegen-units = 1
 strip = true

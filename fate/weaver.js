@@ -1,14 +1,12 @@
 // The weaver.
 //
-// Reads the player's answer with a very small language model running in the
-// browser tab (a 22M parameter sentence encoder, fetched once from a public
-// CDN and cached by the browser). It uses the meaning of the answer to choose
-// one of 500 fates, including which way the fate turns, and to choose the next
-// question the cave asks.
+// Turns an answer into one of 500 fates, including which way the fate turns,
+// and into the next question the cave asks. What the answer means is worked
+// out by a small sentence model on the game server, which says how close the
+// answer came to each family of fate; the choice between them is made here.
 //
-// If the model cannot load — offline, slow connection, old browser — the
-// keyword matcher below takes over and the game carries on. Nothing here
-// touches the network until the first fate prompt, and nothing blocks play.
+// If the server cannot read the answer, or takes too long, the keyword matcher
+// below takes over and the game carries on. Nothing here touches the network.
 
 import {
   FAMILIES,
@@ -24,76 +22,6 @@ import {
   targetBiasForReading,
 } from './reading.js';
 import { narrate, quoteAnswer } from './voice.js';
-import { modelSource, configureRuntime } from './model-source.js';
-
-const MODEL_ID = 'Xenova/all-MiniLM-L6-v2';
-// If the model is not ready in this window the fate is woven by keyword and
-// the download carries on in the background for the next one.
-const MODEL_TIMEOUT_MS = 5000;
-
-let extractorPromise = null;
-let vectorCache = new Map();
-let modelState = 'idle';
-let modelError = null;
-let lastFailureAt = 0;
-
-export function modelStatus() {
-  return { state: modelState, error: modelError, id: MODEL_ID };
-}
-
-function timeout(ms) {
-  return new Promise((_, reject) => setTimeout(() => reject(new Error('model timeout')), ms));
-}
-
-async function getExtractor() {
-  if (modelState === 'failed' && Date.now() - lastFailureAt < 90000) {
-    throw new Error(modelError || 'model unavailable');
-  }
-  if (!extractorPromise) {
-    modelState = 'loading';
-    extractorPromise = (async () => {
-      const source = modelSource();
-      const mod = await import(source.transformersUrl);
-      configureRuntime(mod, source, { localModels: true });
-      const pipe = await mod.pipeline('feature-extraction', MODEL_ID, { dtype: 'q8' });
-      modelState = 'ready';
-      modelError = null;
-      return pipe;
-    })().catch((err) => {
-      extractorPromise = null;
-      modelState = 'failed';
-      modelError = String(err && err.message ? err.message : err);
-      lastFailureAt = Date.now();
-      throw err;
-    });
-  }
-  return extractorPromise;
-}
-
-/** Start fetching the model without waiting for it. */
-export function warmModel() {
-  getExtractor().catch(() => {});
-}
-
-async function defaultEmbedder(texts) {
-  const pipe = await Promise.race([getExtractor(), timeout(MODEL_TIMEOUT_MS)]);
-  const output = await pipe(texts, { pooling: 'mean', normalize: true });
-  const list = output.tolist();
-  return Array.isArray(list[0]) ? list : [list];
-}
-
-function cosine(a, b) {
-  let dot = 0;
-  let na = 0;
-  let nb = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  if (!na || !nb) return 0;
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
-}
 
 function familyText(f) {
   const poles = f.poles.map((p) => `${p.label}: ${p.keywords}`).join('. ');
@@ -104,33 +32,16 @@ function poleText(p) {
   return `${p.label}. ${p.keywords}. ${p.note}`;
 }
 
-// One batch embeds every family and every pole. Cached for the session, so
-// the model only ever does this work once.
-async function ensureVectors(embedder) {
-  if (!embedder && vectorCache.has('default')) return vectorCache.get('default');
-  const embed = embedder || defaultEmbedder;
-  // Family and pole documents are interleaved, matching the split below.
-  const docs = [];
-  for (const f of FAMILIES) {
-    docs.push(familyText(f));
-    for (const p of f.poles) docs.push(poleText(p));
-  }
-  const vectors = await embed(docs);
-  if (!Array.isArray(vectors) || vectors.length !== docs.length) return null;
-  const famMap = new Map();
-  const poleMap = new Map();
-  let i = 0;
-  for (const f of FAMILIES) {
-    famMap.set(f.id, vectors[i]);
-    i += 1;
-    for (const p of f.poles) {
-      poleMap.set(`${f.id}:${p.id}`, vectors[i]);
-      i += 1;
-    }
-  }
-  const bundle = { famMap, poleMap };
-  if (!embedder) vectorCache.set('default', bundle);
-  return bundle;
+/**
+ * Every meaning the server compares an answer with, as [key, text]. Families
+ * are keyed by id and poles by "family:pole". scripts/model-texts.mjs writes
+ * these out for the server.
+ */
+export function meaningTexts() {
+  return FAMILIES.flatMap((f) => [
+    [f.id, familyText(f)],
+    ...f.poles.map((p) => [`${f.id}:${p.id}`, poleText(p)]),
+  ]);
 }
 
 function scoreKeywords(text, keywords) {
@@ -182,14 +93,13 @@ function bestFamilyByKeywords(text) {
   return best;
 }
 
-function bestFamilyByVectors(answerVector, famMap, text) {
+function bestFamilyByMeaning(closeness, text) {
   let best = null;
   let bestScore = -Infinity;
   const keywords = keywordScores(text);
   for (const f of FAMILIES) {
-    const v = famMap.get(f.id);
-    if (!v) continue;
-    const semantic = cosine(answerVector, v);
+    const semantic = closeness[f.id];
+    if (!Number.isFinite(semantic)) continue;
     const prior = Math.min(0.12, (keywords.get(f.id) || 0) * 0.02);
     const score = semantic + prior;
     if (score > bestScore) {
@@ -216,13 +126,12 @@ function bestPoleByKeywords(family, text) {
   return best;
 }
 
-function bestPoleByVectors(family, answerVector, poleMap, text) {
+function bestPoleByMeaning(family, closeness, text) {
   let best = null;
   let bestScore = -Infinity;
   for (const p of family.poles) {
-    const v = poleMap.get(`${family.id}:${p.id}`);
-    if (!v) continue;
-    const semantic = cosine(answerVector, v);
+    const semantic = closeness[`${family.id}:${p.id}`];
+    if (!Number.isFinite(semantic)) continue;
     const prior = Math.min(0.1, scoreKeywords(text, p.keywords) * 0.02);
     const score = semantic + prior;
     if (score > bestScore) {
@@ -298,9 +207,10 @@ function buildNarrative(answer, effect, tier, who = null) {
 }
 
 /**
- * Weave one fate. Pure data out; no DOM, no network unless the model is used.
+ * Weave one fate. Pure data out. `read` asks the server what a text means and
+ * resolves to { families, poles }, or to null when it cannot say.
  */
-export async function weaveFateWithModel({
+export async function weaveFate({
   answer,
   question = '',
   actor = {},
@@ -308,7 +218,7 @@ export async function weaveFateWithModel({
   chronicle = [],
   others = [],
   seed = 'solo',
-  embedder = null,
+  read = async () => null,
 } = {}) {
   // Sometimes the cave picks up something another player said earlier and
   // grows the next fate out of that instead. One answer in three, when there
@@ -338,19 +248,12 @@ export async function weaveFateWithModel({
   let source = 'keywords';
   let semanticScore = null;
 
-  try {
-    const bundle = await ensureVectors(embedder);
-    if (bundle) {
-      const embed = embedder || defaultEmbedder;
-      const [answerVector] = await embed([text]);
-      family = bestFamilyByVectors(answerVector, bundle.famMap, text);
-      pole = bestPoleByVectors(family, answerVector, bundle.poleMap, text);
-      source = 'model';
-      const v = family && bundle.famMap.get(family.id);
-      semanticScore = v ? Number(cosine(answerVector, v).toFixed(3)) : null;
-    }
-  } catch (err) {
-    modelError = String(err && err.message ? err.message : err);
+  const meaning = await read(text);
+  if (meaning && Object.keys(meaning.families ?? {}).length) {
+    family = bestFamilyByMeaning(meaning.families, text);
+    pole = bestPoleByMeaning(family, meaning.poles ?? {}, text);
+    source = 'model';
+    semanticScore = Number((meaning.families[family.id] ?? 0).toFixed(3));
   }
 
   if (!family) {
@@ -463,27 +366,17 @@ export async function weaveFateWithModel({
 
 // Exposed for tests and for the console-minded.
 export const _internals = {
-  cosine,
   hashString,
   keywordScores,
   scoreKeywords,
   bestFamilyByKeywords,
-  bestFamilyByVectors,
+  bestFamilyByMeaning,
   bestPoleByKeywords,
-  bestPoleByVectors,
+  bestPoleByMeaning,
   pickEffect,
   chooseTarget,
   chooseQuestion,
   buildNarrative,
-  familyText,
-  poleText,
-  resetModelCache: () => {
-    extractorPromise = null;
-    vectorCache = new Map();
-    modelState = 'idle';
-    modelError = null;
-    lastFailureAt = 0;
-  },
 };
 
 export { familyById };

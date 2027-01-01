@@ -1,12 +1,14 @@
 // client/main.js — Fatebinder browser client
 //
-// The cave asks; the player answers; the answer is read and a consequence is
-// woven for someone in the room. Everything runs in the browser and the game
-// server, with no third-party service in the loop.
+// The cave asks; the player answers; the server works out what the answer means
+// and a consequence is woven for someone in the room. There is no third-party
+// service in the loop.
 
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
-import { weaveFateWithModel, warmModel } from '../fate/weaver.js';
+import { weaveFate } from '../fate/weaver.js';
+import { createReader } from '../fate/reader.js';
+import { createTouch } from './touch.js';
 import {
   createProgress, currentDeed, gearFrom, noteEvent, progressLabel,
   progressTowards, rewardNames,
@@ -18,7 +20,6 @@ import { readAnswer } from '../fate/reading.js';
 import {
   narrate, witnessNarration, hiddenNarration, shouldTellSource,
 } from '../fate/voice.js';
-import { warmNarrator, stopNarrator, takeCaveLine, narratorStatus } from '../fate/narrator.js';
 import {
   createMinerModel, animateMiner, createPickaxe, animatePickaxe, swingPickaxe, disposeModel,
 } from './models.js';
@@ -44,6 +45,7 @@ let session        = null;   // { mode, room, url } for the cave we are in, or h
 let myId           = null;
 let myName         = randomPlayerName();
 let otherPlayers   = {};
+let lastReading    = null;   // how the last answer was understood: model or keywords
 const otherVoices  = {};   // the last thing each teammate said to the cave
 let chunks         = {};
 const CHUNK_SIZE   = 16;
@@ -147,9 +149,6 @@ const DEFAULT_SETTINGS = {
   voice: true,
   // Softer shaking, flicker and roll for anyone those make ill.
   calm: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true,
-  // The cave's self-written lines need a large one-off download. A packaged
-  // build leaves that to the player; the hosted page starts it by itself.
-  narrator: CFG.NARRATOR_DEFAULT !== false,
   name: '',
   cave: '',
 };
@@ -170,7 +169,6 @@ function loadSettings() {
       volume: clampNumber(raw.volume, 0, 1, DEFAULT_SETTINGS.volume),
       voice: typeof raw.voice === 'boolean' ? raw.voice : DEFAULT_SETTINGS.voice,
       calm: typeof raw.calm === 'boolean' ? raw.calm : DEFAULT_SETTINGS.calm,
-      narrator: typeof raw.narrator === 'boolean' ? raw.narrator : DEFAULT_SETTINGS.narrator,
       name: cleanPlayerName(raw.name),
       cave: cleanCaveName(raw.cave),
     };
@@ -199,18 +197,79 @@ setVoiceEnabled(settings.voice);
 const LOOK_BASE = 0.00215;
 const lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-document.addEventListener('mousemove', (e) => {
-  if (!controls.isLocked || cutsceneActive || dilemmaActive) return;
-  e.stopImmediatePropagation();
-  const scale = LOOK_BASE * settings.sensitivity * fateMods.sense
+function turnView(dx, dy, base = LOOK_BASE) {
+  if (!controls.isLocked || cutsceneActive || dilemmaActive) return false;
+  const scale = base * settings.sensitivity * fateMods.sense
     * (fateMods.invertLook ? -1 : 1);
   lookEuler.setFromQuaternion(camera.quaternion);
-  lookEuler.y -= e.movementX * scale;
-  lookEuler.x -= e.movementY * scale * (settings.invertY ? -1 : 1);
+  lookEuler.y -= dx * scale;
+  lookEuler.x -= dy * scale * (settings.invertY ? -1 : 1);
   const limit = Math.PI / 2 - 0.01;
   lookEuler.x = Math.max(-limit, Math.min(limit, lookEuler.x));
   camera.quaternion.setFromEuler(lookEuler);
+  return true;
+}
+
+document.addEventListener('mousemove', (e) => {
+  // PointerLockControls listens too, and must not turn the view as well.
+  if (touching || turnView(e.movementX, e.movementY)) e.stopImmediatePropagation();
 }, true);
+
+// ─────────────────────────────────────────────────────────────
+//  TOUCH
+//  Whatever pressed the last button decides: a finger plays by thumb, a mouse
+//  plays with the pointer locked. A phone has no pointer to lock, so "locked"
+//  there only means the cave is being played.
+// ─────────────────────────────────────────────────────────────
+const TOUCH_LOOK = 0.0052;
+let touching = false;
+const stick = { forward: 0, side: 0, sprint: false };
+
+function setTouching(on) {
+  touching = on;
+  document.body.classList.toggle('touch', on);
+  fitInterface();
+  document.querySelector('.cutscene-skip').textContent = on ? 'Tap to skip' : 'Any key to skip';
+}
+setTouching(window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true);
+
+document.addEventListener('pointerdown', (e) => {
+  if (!controls.isLocked) setTouching(e.pointerType !== 'mouse');
+  else if (touching && cutsceneActive) endCutscene();
+}, true);
+
+const lockPointer = controls.lock.bind(controls);
+controls.lock = () => {
+  if (!touching) { lockPointer(); return; }
+  if (controls.isLocked) return;
+  controls.isLocked = true;
+  controls.dispatchEvent({ type: 'lock' });
+};
+controls.unlock = () => {
+  if (document.pointerLockElement) { document.exitPointerLock(); return; }
+  if (!controls.isLocked) return;
+  controls.isLocked = false;
+  controls.dispatchEvent({ type: 'unlock' });
+};
+
+const touch = createTouch(document.getElementById('touch'), {
+  onStick: (pushed) => Object.assign(stick, pushed),
+  onLook: (dx, dy) => turnView(dx, dy, TOUCH_LOOK),
+  onTap: () => mineAtCrosshair(),
+  onMine: (held) => (held ? startMining() : stopMining()),
+  onJump: (held) => {
+    if (held && controls.isLocked) jumpQueued = true;
+    jumpHeld = held;
+  },
+  onCrouch: (on) => { crouchHeld = on; },
+  onMenu: () => controls.unlock(),
+});
+
+// A phone that locks, or a player who switches app, has walked away. A mouse
+// loses its lock by itself when that happens.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && touching) controls.unlock();
+});
 
 function syncSettingsUI() {
   const sens = document.getElementById('set-sens');
@@ -228,7 +287,6 @@ function syncSettingsUI() {
   document.getElementById('set-volume-val').textContent = `${Math.round(settings.volume * 100)}%`;
   document.getElementById('set-voice').checked = settings.voice;
   document.getElementById('set-calm').checked = settings.calm;
-  document.getElementById('set-narrator').checked = settings.narrator;
 }
 
 document.getElementById('set-sens')?.addEventListener('input', (e) => {
@@ -263,30 +321,11 @@ document.getElementById('set-calm').addEventListener('change', (e) => {
   saveSettings();
   recomputeFates();
 });
-document.getElementById('set-narrator').addEventListener('change', (e) => {
-  settings.narrator = e.target.checked;
-  saveSettings();
-  if (settings.narrator) warmNarrator(); else stopNarrator();
-  refreshNarratorNote();
-});
 document.getElementById('pause-resume').addEventListener('click', () => controls.lock());
 document.getElementById('pause-leave').addEventListener('click', () => leaveCave());
 const quitButton = document.getElementById('pause-quit');
 quitButton.hidden = CFG.DESKTOP !== true;
 quitButton.addEventListener('click', () => window.close());
-
-// What the optional download is doing, in the one place it can be turned on.
-function refreshNarratorNote() {
-  const note = document.getElementById('narrator-note');
-  const status = narratorStatus();
-  const size = `${(status.downloadBytes / 1e9).toFixed(1)} GB`;
-  note.textContent = {
-    loading: status.progress > 0 ? `Downloading, ${Math.round(status.progress * 100)}% of ${size}` : 'Starting',
-    ready: 'Ready. The cave is writing its own lines',
-    failed: 'Could not load here. The written voice carries on',
-  }[status.state] ?? `The cave writes its own lines. Downloads ${size} once`;
-}
-setInterval(() => { if (pausePanel.classList.contains('show')) refreshNarratorNote(); }, 1000);
 
 // ─────────────────────────────────────────────────────────────
 //  THE WAY IN
@@ -303,9 +342,6 @@ let entering = false;
 let enteringSince = 0;
 startName.value = settings.name;
 startCave.value = settings.cave;
-if (window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) {
-  startStatus.textContent = 'This cave needs a mouse and a keyboard.';
-}
 
 function setEntering(on, message = '') {
   entering = on;
@@ -317,6 +353,12 @@ function setEntering(on, message = '') {
 function enterCave(mode) {
   if (entering) return;
   unlockAudio();
+  // Browser bars take half the height of a phone on its side.
+  if (touching && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.()
+      .then(() => screen.orientation?.lock?.('landscape'))
+      .catch(() => { /* not allowed here; it plays fine in a window */ });
+  }
   settings.name = cleanPlayerName(startName.value);
   settings.cave = cleanCaveName(startCave.value);
   saveSettings();
@@ -331,10 +373,6 @@ function enterCave(mode) {
   startGo.hidden = true;
   enteringSince = performance.now();
   setEntering(true, 'Opening the cave.');
-  // Started here so the first answer is read properly, not by keyword, and so
-  // the moment it takes to unpack is hidden behind the opening cave. Browser
-  // tests start many fresh caves, and need not download it for each of them.
-  if (!new URLSearchParams(window.location.search).has('e2e')) warmModel();
   resetRun();
   retries = 0;
   connect();
@@ -346,7 +384,7 @@ function caveIsReady() {
   hasStarted = true;
   // Browsers only hand over the mouse shortly after a click. If waking the
   // server took longer than that, ask for one more.
-  if (navigator.userActivation?.isActive !== false) controls.lock();
+  if (touching || navigator.userActivation?.isActive !== false) controls.lock();
   setTimeout(() => {
     if (controls.isLocked || !session || pausePanel.classList.contains('show')) return;
     startStatus.textContent = 'The cave is open.';
@@ -383,12 +421,10 @@ controls.addEventListener('lock', () => {
   if (pickaxe) pickaxe.visible = spawned && !cutsceneActive;
   startStatus.textContent = '';
   startAmbience();
-  // The cave's own lines are written in the background from here. The game is
-  // already playable and the authored voice speaks until one is ready.
-  if (settings.narrator) warmNarrator();
 });
 controls.addEventListener('unlock', () => {
   document.body.classList.remove('playing');
+  touch.release();
   if (pickaxe) pickaxe.visible = false;
   if (cutsceneActive) endCutscene();
 
@@ -403,7 +439,6 @@ controls.addEventListener('unlock', () => {
   if (hasStarted) {
     instructions.style.display = 'none';
     pausePanel.classList.add('show');
-    refreshNarratorNote();
     document.getElementById('pause-cave').textContent = session ? roomLabel(session) : '';
     document.getElementById('pause-resume')?.focus();
   } else {
@@ -566,6 +601,7 @@ function resetRun() {
   drawAt(pacer.reset());
   clearChunks();
   clearCrew();
+  reader.drop();
   for (const key in otherVoices) delete otherVoices[key];
   myId = null;
   spawned = false;
@@ -644,6 +680,14 @@ function defaultServerUrl() {
   return `${scheme}://${window.location.hostname}:4000`;
 }
 
+const reader = createReader({
+  send: (message) => {
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(message));
+    return true;
+  },
+});
+
 function connect() {
   if (!session) return;
   const target = session;
@@ -677,8 +721,12 @@ function connect() {
       pendingFateQuestion = null;
       pendingFateChoices = null;
       currentQuestion = asked;
-      warmModel();
       showFateModal(asked, answers);
+      return;
+    }
+
+    if (msg.AnswerRead) {
+      reader.receive(msg.AnswerRead);
       return;
     }
 
@@ -836,6 +884,7 @@ function connect() {
 
   ws.onclose = () => {
     if (ws !== socket || session !== target) return;
+    reader.drop();
     // A hosted server sleeps when nobody is using it, and every reconnection
     // wakes it again. So only keep trying while somebody is waiting to get in
     // or is actually playing.
@@ -862,7 +911,7 @@ function showFateModal(question, choices) {
   // The mouse has to come back to answer. Remember whether the player was in
   // the cave so the pointer can be returned the moment they submit.
   resumeAfterDilemma = controls.isLocked;
-  if (resumeAfterDilemma) document.exitPointerLock();
+  if (resumeAfterDilemma) controls.unlock();
 
   const modal      = document.getElementById('fate-modal');
   const questionEl = document.getElementById('fate-question');
@@ -879,14 +928,16 @@ function showFateModal(question, choices) {
     btn.addEventListener('click', () => {
       const answerEl = document.getElementById('fate-answer');
       answerEl.value = choice;
-      answerEl.focus();
+      if (!touching) answerEl.focus();
     });
     choicesEl.appendChild(btn);
   }
 
   modal.classList.add('show');
   document.getElementById('fate-answer').value = '';
-  document.getElementById('fate-answer').focus();
+  // On a phone that would throw the keyboard over the question before it has
+  // been read.
+  if (!touching) document.getElementById('fate-answer').focus();
 }
 
 // Submit button from index.html — bound once here so it works even if the
@@ -1186,9 +1237,11 @@ function handleFateStrike(strike) {
   const reading = readAnswer(sourceAnswer);
   const seed = `${sourceId}|${sourceAnswer}|${strike.target_id}|${strike.kind}|${strike.pole}|${strike.tier}|${strike.magnitude}`;
 
-  // A line the cave wrote for itself, if one is ready. Empty otherwise, in
-  // which case the authored opening speaks instead.
-  const caveOpening = takeCaveLine();
+  // The cave's own line for that answer, chosen by the server. Without one the
+  // authored opening speaks instead. A line spoken to whoever answered ("you
+  // kept it all") would be a lie on anybody else's screen.
+  const caveLine = String(strike.cave_line ?? '');
+  const caveOpening = fromOther && /\byou/i.test(caveLine) ? '' : caveLine;
 
   let telling = '';
   if (fromOther && shouldTellSource(seed)) {
@@ -1357,7 +1410,7 @@ async function submitFateQuestion(question, answer) {
   let result = null;
 
   try {
-    result = await weaveFateWithModel({
+    result = await weaveFate({
       answer,
       question,
       actor:   { id: myId, name: myName },
@@ -1365,6 +1418,7 @@ async function submitFateQuestion(question, answer) {
       chronicle: fateChronicle,
       others:    Object.values(otherVoices).filter((v) => Date.now() - v.at < 30 * 60 * 1000),
       seed:      myId ?? 'solo',
+      read:      reader.read,
     });
   } catch (e) {
     console.error('[FATE] weave failed:', e);
@@ -1372,6 +1426,7 @@ async function submitFateQuestion(question, answer) {
     return;
   }
 
+  lastReading = result.meta.source;
   if (result.chronicle) fateChronicle = result.chronicle;
   moralHistory.push({ question, answer, title: result.title, timestamp: Date.now() });
 
@@ -1501,20 +1556,26 @@ function mineAtCrosshair() {
   return true;
 }
 
-document.addEventListener('mousedown', e => {
-  if (cutsceneActive) { endCutscene(); return; }
-  if (!controls.isLocked || e.button !== 0 || dilemmaActive) return;
-  // The first click always bites immediately; holding the button keeps the
-  // pick working at a steady rhythm instead of asking for a click per block.
+// The first strike always bites immediately; holding on keeps the pick working
+// at a steady rhythm instead of asking for a click per block.
+function startMining() {
+  if (!controls.isLocked || dilemmaActive || cutsceneActive) return;
   miningHeld = true;
   mineCooldown = 0.2;
   mineAtCrosshair();
+}
+function stopMining() { miningHeld = false; }
+
+document.addEventListener('mousedown', e => {
+  if (touching) return;
+  if (cutsceneActive) { endCutscene(); return; }
+  if (e.button === 0) startMining();
 });
 
 document.addEventListener('mouseup', (e) => {
-  if (e.button === 0) miningHeld = false;
+  if (e.button === 0) stopMining();
 });
-window.addEventListener('blur', () => { miningHeld = false; });
+window.addEventListener('blur', stopMining);
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ─────────────────────────────────────────────────────────────
@@ -1778,7 +1839,9 @@ function refreshFateStatics() {
   helmetLight.distance = 26 * Math.max(0.35, fateMods.lamp);
   scene.fog.near = Math.max(3, 12 * fateMods.gloom);
   scene.fog.far = Math.max(20, 70 * fateMods.gloom);
-  camera.fov = Math.min(118, Math.max(52, settings.fov * fateMods.fov));
+  // A phone held upright sees a thin slice of cave, so it gets a taller one.
+  const upright = camera.aspect < 1 ? 1.28 : 1;
+  camera.fov = Math.min(118, Math.max(52, settings.fov * fateMods.fov * upright));
   camera.updateProjectionMatrix();
   fateTintEl.style.backgroundColor = fateMods.tint ? fateMods.tint.color : 'transparent';
   fateTintEl.style.opacity = fateMods.tint ? String(fateMods.tint.alpha) : '0';
@@ -1958,8 +2021,8 @@ function animate(refresh = performance.now()) {
       // accelerates, keeps momentum through a jump, slides along walls and
       // steps off ledges with a short grace period to jump back.
       const incapacitated = health <= 0;
-      const fwd = incapacitated ? 0 : Number(moveForward) - Number(moveBackward);
-      const strafe = incapacitated ? 0 : Number(moveRight) - Number(moveLeft);
+      const fwd = incapacitated ? 0 : Number(moveForward) - Number(moveBackward) + stick.forward;
+      const strafe = incapacitated ? 0 : Number(moveRight) - Number(moveLeft) + stick.side;
       camera.getWorldDirection(forwardVec);
       forwardVec.y = 0;
       forwardVec.normalize();
@@ -1972,7 +2035,7 @@ function animate(refresh = performance.now()) {
         wishX, wishZ,
         jump: incapacitated ? false : jumpQueued,
         jumpHeld,
-        sprint: sprintHeld && !incapacitated,
+        sprint: (sprintHeld || stick.sprint) && !incapacitated,
         crouch: crouchHeld || incapacitated,
       }, delta, { bodyHits, loadedAt: chunkLoadedAt }, {
         speed: fateMods.speed,
@@ -2007,7 +2070,7 @@ function animate(refresh = performance.now()) {
   // One step per stride of ground actually covered.
   if (controls.isLocked && body.onGround && planar > 0.8) {
     strideGround += planar * delta;
-    if (strideGround > (sprintHeld ? 2.5 : 1.95)) { strideGround = 0; playSound('step'); }
+    if (strideGround > (sprintHeld || stick.sprint ? 2.5 : 1.95)) { strideGround = 0; playSound('step'); }
   }
   if (bobStrength > 0.01) {
     viewBobX = Math.cos(viewBob) * 1.35 * bobStrength;
@@ -2016,7 +2079,7 @@ function animate(refresh = performance.now()) {
     viewBobX *= Math.exp(-9 * delta);
     viewBobY *= Math.exp(-9 * delta);
   }
-  const wantedLean = -((Number(moveRight) - Number(moveLeft)) || 0) * Math.min(1, planar / 6) * 1.35;
+  const wantedLean = -(Number(moveRight) - Number(moveLeft) + stick.side) * Math.min(1, planar / 6) * 1.35;
   viewLean += (wantedLean - viewLean) * Math.min(1, delta * 9);
   landingDip *= Math.exp(-9 * delta);
   viewShake *= Math.exp(-7 * delta);
@@ -2088,7 +2151,9 @@ function animate(refresh = performance.now()) {
 
 function fitInterface() {
   const scale = Math.min(window.innerHeight / 820, window.innerWidth / 1300);
-  document.documentElement.style.setProperty('--ui', clampNumber(scale, 1, 2.4, 1).toFixed(3));
+  // A phone is held closer, so its panels can be smaller than a monitor's.
+  const smallest = touching ? 0.78 : 1;
+  document.documentElement.style.setProperty('--ui', clampNumber(scale, smallest, 2.4, 1).toFixed(3));
 }
 fitInterface();
 
@@ -2096,7 +2161,7 @@ window.addEventListener('resize', () => {
   fitInterface();
   const aspect = window.innerWidth / window.innerHeight;
   camera.aspect = aspect;
-  camera.updateProjectionMatrix();
+  refreshFateStatics();
   cineCamera.aspect = aspect;
   cineCamera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -2129,7 +2194,7 @@ window.__fatebinder = {
     gear: rewardNames(deedProgress),
     downed: health <= 0,
     downedClass: document.body.classList.contains('downed'),
-    narrator: narratorStatus(),
+    lastReading,
     cutscene: cutsceneActive ? (cutsceneSpec?.id ?? 'active') : null,
     cutsceneClass: document.body.classList.contains('cutscene'),
     playing: document.body.classList.contains('playing'),

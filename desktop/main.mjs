@@ -21,23 +21,20 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json',
-  '.wasm': 'application/wasm',
   '.png': 'image/png',
-  '.onnx': 'application/octet-stream',
   '.txt': 'text/plain; charset=utf-8',
 };
 
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
-  "worker-src 'self' blob:",
+  "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
-  `connect-src 'self' blob: data: ws://127.0.0.1:* ${ONLINE} https://huggingface.co https://*.huggingface.co https://*.hf.co`,
+  `connect-src 'self' blob: data: ws://127.0.0.1:* ${ONLINE}`,
 ].join('; ');
 
-// A real origin of its own, so settings and the model cache persist and
-// modules load the way they do on the web.
+// A real origin of its own, so settings persist and modules
+// load the way they do on the web.
 protocol.registerSchemesAsPrivileged([{
   scheme: SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true },
@@ -86,10 +83,6 @@ function gameConfig() {
     WS_URL: process.env.FATEBINDER_SERVER || ONLINE,
     SOLO_WS_URL: soloUrl ?? undefined,
     DESKTOP: true,
-    NARRATOR_DEFAULT: false,
-    TRANSFORMERS_URL: './vendor/transformers/transformers.min.js',
-    WASM_PATH: './vendor/transformers/',
-    MODEL_PATH: './vendor/models/',
   })};\n`;
 }
 

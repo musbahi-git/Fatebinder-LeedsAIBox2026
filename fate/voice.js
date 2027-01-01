@@ -294,7 +294,7 @@ export function narrate({
     ? REPORT_OPENINGS.map((line) => ({ line }))
     : OPENINGS.filter((o) => o.tone === tone || o.tone === 'any');
   const base = `${seed}|${effect.id}|${q}|${reading?.force ?? ''}|${reading?.weight ?? ''}|${person}`;
-  // A line the local narrator wrote for this telling. It replaces the picked
+  // The cave's own line for this answer, if the server sent one. It replaces the picked
   // opening, never the quoted answer or the consequence the server applied.
   const given = sentence(opening);
   let text = '';

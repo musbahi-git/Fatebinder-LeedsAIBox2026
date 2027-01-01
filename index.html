@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <link rel="icon" href="data:,">
     <title>Fatebinder — The cave remembers</title>
     <style>
@@ -372,6 +372,71 @@
             #deed-panel { display: none; }
             .start-controls, .start-fields, .start-actions { grid-template-columns: 1fr; }
         }
+
+        /* ── Playing by thumb ──────────────────────────────────── */
+        #touch { display: none; }
+        body.touch { touch-action: manipulation; overscroll-behavior: none; }
+        body.touch.playing #touch { display: block; }
+        body.touch .for-mouse, body:not(.touch) .for-touch { display: none !important; }
+        #touch, #touch * { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+        .touch-walk, .touch-look { position: fixed; top: 0; bottom: 0; z-index: 20; }
+        .touch-walk { left: 0; width: 42%; }
+        .touch-look { right: 0; width: 58%; }
+        .touch-stick {
+            position: fixed; z-index: 21; width: 116px; height: 116px; margin: -58px 0 0 -58px;
+            left: calc(92px + env(safe-area-inset-left)); top: calc(100% - 92px - env(safe-area-inset-bottom));
+            border: 1px solid rgba(255, 154, 82, 0.34); border-radius: 50%;
+            background: rgba(40, 4, 0, 0.22); pointer-events: none; opacity: 0.6;
+        }
+        .touch-stick.held { opacity: 1; }
+        .touch-stick::after {
+            content: ''; position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+            border-radius: 50%; background: rgba(255, 154, 82, 0.5);
+            transform: translate(var(--dx, 0px), var(--dy, 0px));
+        }
+        .touch-btn {
+            position: fixed; z-index: 22; padding: 0; border-radius: 50%;
+            border: 1px solid rgba(255, 154, 82, 0.5); background: rgba(40, 4, 0, 0.42); color: #ffcf9e;
+            font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
+            right: calc(var(--x) + env(safe-area-inset-right)); bottom: calc(var(--y) + env(safe-area-inset-bottom));
+            width: var(--size); height: var(--size);
+        }
+        .touch-btn.held, .touch-btn.on { background: rgba(255, 106, 31, 0.55); color: #fff0df; }
+        .touch-btn[data-touch="mine"] { --x: 24px; --y: 26px; --size: 88px; font-size: 13px; font-weight: 700; background: rgba(255, 106, 31, 0.3); }
+        .touch-btn[data-touch="jump"] { --x: 126px; --y: 20px; --size: 66px; }
+        .touch-btn[data-touch="crouch"] { --x: 34px; --y: 126px; --size: 62px; font-size: 10px; }
+        .touch-btn[data-touch="menu"] {
+            left: 50%; right: auto; top: calc(10px + env(safe-area-inset-top)); bottom: auto; transform: translateX(-50%);
+            width: 74px; height: 38px; border-radius: 19px;
+        }
+        body.cutscene #touch { opacity: 0; }
+        body.touch #key-hint { display: none; }
+        body.touch #hud { top: 10px; left: calc(10px + env(safe-area-inset-left)); padding: 9px 12px 8px; min-width: 0; }
+        body.touch #deed-panel { display: block; top: 10px; right: calc(10px + env(safe-area-inset-right)); width: 250px; padding: 11px 14px 10px; }
+        body.touch .deed-line { display: none; }
+        body.touch #cave-voice { bottom: 14px; width: 560px; max-width: calc(54vw / var(--ui, 1)); padding: 13px 18px 12px; }
+        body.touch .cave-voice-eyebrow { display: none; }
+        body.touch .cave-voice-text { font-size: 16px; line-height: 1.5; }
+        body.touch #echoNotif { bottom: auto; top: 46%; max-width: 250px; }
+        /* Anything smaller and a phone zooms in when it is tapped. */
+        body.touch #fate-answer, body.touch .start-field input { font-size: calc(16px / var(--ui, 1)); }
+        body.touch #fate-modal { overflow-y: auto; justify-content: flex-start; padding: 12px; }
+        body.touch .fate-box { margin: auto; padding: 18px 20px; }
+        body.touch .fate-eyebrow { margin-bottom: 8px; }
+        body.touch .fate-question { margin-bottom: 14px; line-height: 1.45; }
+        body.touch .fate-btn { padding: 12px 15px; font-size: 13px; }
+        body.touch #fate-answer { height: 74px; margin-top: 10px; }
+        body.touch #fate-submit { padding: 13px 26px; font-size: 14px; }
+        body.touch #instructions { justify-content: flex-start; padding: 14px; }
+        body.touch .start-panel { margin: auto; }
+        body.touch .start-eyebrow, body.touch .start-foot { display: none; }
+        body.touch .start-sub { margin-bottom: 16px; }
+        body.touch .start-status { margin: 10px auto 4px; }
+        body.touch .setting-control input[type="checkbox"] { width: 24px; height: 24px; }
+        @media (orientation: portrait) {
+            body.touch #cave-voice { bottom: 232px; max-width: calc(94vw / var(--ui, 1)); }
+            body.touch #deed-panel { top: 76px; width: 230px; max-width: 60vw; }
+        }
     </style>
     <meta name="description" content="Answer the cave. What you say becomes weight, light, speed and stone for whoever is down there with you.">
     <script type="importmap">
@@ -406,6 +471,15 @@
     </div>
 
     <div id="crosshair"></div>
+    <div id="touch">
+        <div class="touch-walk"></div>
+        <div class="touch-look"></div>
+        <div class="touch-stick"></div>
+        <button class="touch-btn" data-touch="menu" type="button">Menu</button>
+        <button class="touch-btn" data-touch="crouch" type="button">Crouch</button>
+        <button class="touch-btn" data-touch="jump" type="button">Jump</button>
+        <button class="touch-btn" data-touch="mine" type="button">Mine</button>
+    </div>
     <div id="key-hint"><b>LMB</b> mine · <b>Shift</b> sprint · <b>C</b> crouch · <b>Esc</b> menu</div>
 
     <div id="fate-modal">
@@ -455,7 +529,7 @@
             <button id="pause-resume">Return to the cave</button>
 
             <div class="setting-row">
-                <label class="setting-label" for="set-sens">Mouse sensitivity</label>
+                <label class="setting-label" for="set-sens">Look sensitivity</label>
                 <div class="setting-control">
                     <input id="set-sens" type="range" min="0.35" max="2.2" step="0.05" value="1">
                     <span class="setting-value" id="set-sens-val">1.00</span>
@@ -490,14 +564,7 @@
                 <label class="setting-label" for="set-calm">Less shaking and flicker</label>
                 <div class="setting-control"><input id="set-calm" type="checkbox"></div>
             </div>
-            <div class="setting-row">
-                <label class="setting-label" for="set-narrator">Living narrator
-                    <small class="setting-note"><span id="narrator-note"></span>. Built with Llama.</small>
-                </label>
-                <div class="setting-control"><input id="set-narrator" type="checkbox"></div>
-            </div>
-
-            <div class="pause-controls">
+            <div class="pause-controls for-mouse">
                 <span><b>Move</b> WASD</span>
                 <span><b>Jump</b> Space</span>
                 <span><b>Sprint</b> Shift</span>
@@ -505,6 +572,7 @@
                 <span><b>Mine</b> Left mouse</span>
                 <span><b>Menu</b> Esc</span>
             </div>
+            <p class="setting-note">Some of the cave's lines were written by Llama 3.2. Built with Llama.</p>
             <div class="pause-actions">
                 <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
                 <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
@@ -529,13 +597,19 @@
             </div>
             <div class="start-status" id="start-status" role="status"></div>
             <button class="start-btn primary" id="start-go" type="button" hidden>Step inside</button>
-            <div class="start-controls">
+            <div class="start-controls for-mouse">
                 <span><b>Move</b><kbd>W A S D</kbd></span>
                 <span><b>Look</b><kbd>Mouse</kbd></span>
                 <span><b>Mine</b><kbd>Left click</kbd></span>
                 <span><b>Jump</b><kbd>Space</kbd></span>
                 <span><b>Sprint</b><kbd>Shift</kbd></span>
                 <span><b>Crouch</b><kbd>C</kbd></span>
+            </div>
+            <div class="start-controls for-touch">
+                <span><b>Move</b><kbd>Left thumb</kbd></span>
+                <span><b>Look</b><kbd>Drag right side</kbd></span>
+                <span><b>Mine</b><kbd>Tap, or hold Mine</kbd></span>
+                <span><b>Sprint</b><kbd>Push to the rim</kbd></span>
             </div>
             <div class="start-foot">Friends who type the same cave name meet in the same cave</div>
         </div>

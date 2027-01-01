@@ -1,7 +1,8 @@
 use anyhow::Result;
 use futures::{SinkExt, StreamExt};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, RwLock};
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 use crate::game::{ClientMessage, GameState, ServerMessage, SharedGameState};
 use crate::game::state::{clean_text, MAX_ANSWER, MAX_NAME, MAX_ROOM};
+use crate::mind::{Mind, Told};
 
 /// Nothing a client sends is anywhere near this big.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -60,6 +62,7 @@ pub async fn run() -> Result<()> {
 
     let state: SharedGameState = Arc::new(RwLock::new(GameState::new()));
     let registry: ClientRegistry = Arc::new(RwLock::new(HashMap::new()));
+    let mind = Mind::wake();
 
     let ticker_state = state.clone();
     let ticker_registry = registry.clone();
@@ -130,7 +133,7 @@ pub async fn run() -> Result<()> {
         while let Ok((stream, _)) = listener.accept().await {
             let state_clone = state.clone();
             let registry_clone = registry.clone();
-            tokio::spawn(handle_connection(stream, state_clone, registry_clone));
+            tokio::spawn(handle_connection(stream, state_clone, registry_clone, mind.clone()));
         }
     });
 
@@ -149,7 +152,40 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: ClientRegistry) {
+/// One player's conversation with the cave: what it is reading for them now,
+/// what it has already told them, and the line it is holding for their fate.
+#[derive(Clone, Default)]
+struct Ear {
+    busy: Arc<AtomicBool>,
+    heard: Arc<Mutex<(Told, String)>>,
+}
+
+impl Ear {
+    /// Read an answer and send back what it meant. One at a time per player, so
+    /// nobody can fill the queue alone.
+    fn listen(&self, mind: &Mind, id: u32, text: String, reply: mpsc::UnboundedSender<ServerMessage>) {
+        if text.is_empty() || self.busy.swap(true, Ordering::AcqRel) {
+            let _ = reply.send(ServerMessage::AnswerRead { id, families: HashMap::new(), poles: HashMap::new() });
+            return;
+        }
+        let (ear, mind) = (self.clone(), mind.clone());
+        tokio::spawn(async move {
+            let reading = mind.read(text).await.unwrap_or_default();
+            {
+                let mut heard = ear.heard.lock().unwrap();
+                heard.1 = heard.0.next(&reading);
+            }
+            ear.busy.store(false, Ordering::Release);
+            let _ = reply.send(ServerMessage::AnswerRead { id, families: reading.families, poles: reading.poles });
+        });
+    }
+
+    fn take_line(&self) -> String {
+        std::mem::take(&mut self.heard.lock().unwrap().1)
+    }
+}
+
+async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: ClientRegistry, mind: Mind) {
     let _ = stream.set_nodelay(true);
     let config = WebSocketConfig {
         max_message_size: Some(MAX_MESSAGE_BYTES),
@@ -191,7 +227,7 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
     {
         let mut reg_lock = registry.write().await;
-        reg_lock.insert(client_id, tx);
+        reg_lock.insert(client_id, tx.clone());
     }
 
     let write_task = tokio::spawn(async move {
@@ -202,9 +238,17 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
         }
     });
 
+    let ear = Ear::default();
+
     while let Some(Ok(msg)) = ws_receiver.next().await {
         if let Message::Text(text) = msg {
             if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
+                // Reading takes a moment, so it happens beside the room and not
+                // while holding it.
+                if let ClientMessage::ReadAnswer { id, text } = client_msg {
+                    ear.listen(&mind, id, clean_text(&text, MAX_ANSWER), tx.clone());
+                    continue;
+                }
                 let mut state_lock = state.write().await;
                 match client_msg {
                     ClientMessage::Move { position, rotation } => {
@@ -292,7 +336,6 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                             ?source,
                             ?current_room,
                             ?title,
-                            answer = ?player_answer,
                             ?next_question,
                             "ResolvedMoralChoice received — applying consequence"
                         );
@@ -326,6 +369,7 @@ async fn handle_connection(stream: TcpStream, state: SharedGameState, registry: 
                                 ore_multiplier: effect.ore_multiplier,
                                 tier: effect.local_tier,
                                 note: effect.local_note.clone(),
+                                cave_line: ear.take_line(),
                             };
                             {
                             let reg_lock = registry.read().await;

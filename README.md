@@ -10,7 +10,7 @@ Fatebinder 2066 is a 3D multiplayer roguelike game, built with:
 - Frontend: Three.js for the 3D rendering, plus some vanilla JS
 - Multiplayer: Rust WebSocket server with an authoritative tick loop
 
-Players mine procedural Martian caves in first person. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
+Players mine procedural Martian caves in first person. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven with the help of a small language model on the server: someone answers the cave's question, and somebody else in the party pays for it.
 
 ## Tech Stack
 
@@ -19,6 +19,7 @@ Players mine procedural Martian caves in first person. The cave sets small tasks
 - Tokio: Async runtime for concurrency
 - tokio-tungstenite: WebSocket support
 - noise: Perlin noise for procedural cave generation
+- tract and tokenizers: run the sentence model that reads answers, in plain Rust
 - custom body physics: acceleration, momentum, wall sliding and ledges
 - serde/serde_json: serialization for the network sync
 - tracing: for logging and debug
@@ -46,6 +47,7 @@ Players mine procedural Martian caves in first person. The cave sets small tasks
 1. Mouse to look; sensitivity, field of view and vertical look live in the Esc menu
 1. Hold left click to mine. The first click bites immediately and the pick keeps swinging while you hold
 1. *Esc* pauses and opens the settings: look, sound, the cave's spoken voice, and less shaking and flicker. They are kept for the next visit
+1. On a phone or tablet: left thumb walks and sprints at the rim, dragging the right side looks, a tap strikes, and there are buttons for mine, jump, crouch and the menu
 
 ## World
 
@@ -97,13 +99,14 @@ The first ore a player finds, and every third one after that, the cave asks a
 question. Answer it in your own words and the cave reads the answer and answers
 back with a consequence that lands on somebody in the party.
 
-Reading the answer is done by a small model that runs in the browser: a
-22M-parameter sentence encoder, quantised to about 23MB. It starts loading when a
-player enters a cave, from a public CDN on the hosted page and from the build
-itself in the packaged versions, and is cached after that. It runs on WASM on
-the player's own machine, needs no API key and costs nothing to host. If it
-cannot load within five seconds the game falls back to scoring keywords, so a
-slow connection never stalls a session.
+The answer is read on the game server by a small sentence model,
+all-MiniLM-L6-v2: 22 million parameters, 23MB, part of the server binary. It
+says how close the answer came to each thing the cave can do, and the client
+picks the fate from that. An answer takes about ten milliseconds on a laptop and
+the server needs under 100MB of memory, so a free host is enough and the page
+runs on anything with a browser: no model to download, nothing for a phone to
+work out. If a reply takes longer than five seconds the game scores keywords
+instead, so a slow connection never stalls a session.
 
 The model picks one of 25 families (stride, spring, weight, reach, lamp, gloom,
 tremor, sway, invert, blur, fov, sense, ember, brine, moss, violet, vignette,
@@ -132,19 +135,18 @@ Every fate is narrated and appended to a chronicle, so a session reads as one
 story rather than a pile of unrelated events. The same answer always produces
 the same fate.
 
-The cave's spoken narration is written by a second, separate model: Llama 3.2 1B
-Instruct, quantised to q4f16 (about 1.1GB) and pinned to an exact commit on
-Hugging Face. It runs in a Web Worker on the player's own machine, starts
-loading only after they begin a game, and is cached by the browser after the
-first visit. The *Living narrator* switch in
-the Esc menu turns it off, and the packaged builds leave it off until the player
-asks for it. It is asked for one short line at a time; the game keeps a few
-ready and takes one when a fate lands, so a telling never waits for a token.
-Every generated line is checked before it is shown: numbers, mechanics, names,
-markup, assistant talk and anything that breaks the cave's voice are thrown
-away, and the written voice speaks instead. If the download fails, the device
-runs out of memory, or the tab is a test run, the game plays exactly the same
-with the authored narration.
+The cave opens many of its tellings with a line of its own. Those lines were
+written ahead of time by Llama 3.2 3B Instruct (`scripts/write-cave-lines.py`),
+read through by hand, and ship with the server in `server/model/cave-lines.txt`.
+When an answer comes in, the same sentence model finds the line closest to what
+was said that this player has not heard lately. Built with Llama.
+
+Editing the catalogue or the lines means working out their vectors again:
+
+```
+node scripts/model-texts.mjs
+cargo run --release -p fatebinder-server --example embed
+```
 
 ### The run
 - the cave asks for blocks, ore, gems, answers and depth, one ask at a time
@@ -228,13 +230,14 @@ node desktop/smoke.mjs web http://localhost:8080/
 
 ## Tests
 
-The fate engine, narration, physics and local models have Node tests:
+The fate engine, narration, physics and controls have Node tests:
 
 ```
 npm test
 ```
 
-That needs no browser. The server has its own: `cargo test`.
+That needs no browser. The server has its own, which
+also check the model against its stored vectors: `cargo test --release`.
 
 The browser tests use Playwright against the real client and the Rust server:
 
@@ -247,6 +250,5 @@ npm run test:e2e
 They start both servers if they are not already running, then walk, jump, mine,
 hold the pick, take a fate, check the narration card and the downed state, change
 the settings and reload, listen for sound and speech, meet another miner in a
-shared cave, and stage a cutscene through to its skip. The `?e2e=`
-query the tests use skips both model downloads on entry, so the suite never fetches
-1GB of weights.
+shared cave, and stage a cutscene through to its skip. One of
+them plays by touch.

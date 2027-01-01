@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FAMILIES, effectById, familyById } from './effects.js';
-import { weaveFateWithModel, _internals } from './weaver.js';
+import { weaveFate, meaningTexts, _internals } from './weaver.js';
 
-// A stand-in for the browser model: one dimension per keyword in the whole
+// A stand-in for the server's model: one dimension per keyword in the whole
 // catalogue, lit up when a text uses that word. It is not clever, but it
 // stands in for the shape of the real embeddings.
 const TAG_SETS = FAMILIES.map((f) => f.tags.split(',').map((t) => t.trim().toLowerCase()));
@@ -30,6 +30,25 @@ function stubEmbedder(texts) {
   });
 }
 
+function cosine(a, b) {
+  const dot = (x, y) => x.reduce((sum, value, i) => sum + value * y[i], 0);
+  const size = Math.sqrt(dot(a, a) * dot(b, b));
+  return size ? dot(a, b) / size : 0;
+}
+
+// The same reply the server would send, worked out with the stand-in.
+const MEANINGS = meaningTexts();
+const MEANING_VECTORS = stubEmbedder(MEANINGS.map(([, text]) => text));
+
+async function stubRead(text) {
+  const [answer] = stubEmbedder([text]);
+  const meaning = { families: {}, poles: {} };
+  MEANINGS.forEach(([key], i) => {
+    meaning[key.includes(':') ? 'poles' : 'families'][key] = cosine(answer, MEANING_VECTORS[i]);
+  });
+  return meaning;
+}
+
 const actor = { id: 'a', name: 'Ash' };
 const party = [
   { id: 'a', name: 'Ash', health: 90, ore: 4 },
@@ -37,14 +56,14 @@ const party = [
 ];
 
 async function weave(overrides = {}) {
-  return weaveFateWithModel({
+  return weaveFate({
     answer: 'I kneel, dress the wound and stay to heal them. Mercy is medicine.',
     question: 'A miner is bleeding out beside a rich seam. Do you help or take the ore?',
     actor,
     party,
     chronicle: [],
     seed: 'test',
-    embedder: stubEmbedder,
+    read: stubRead,
     ...overrides,
   });
 }
@@ -173,18 +192,13 @@ test('different answers reach many different fates', async () => {
   assert.ok(ids.size >= 5, `expected variety, got ${ids.size}`);
 });
 
-test('the keyword path still works when the model is unavailable', async () => {
-  const failing = async () => { throw new Error('offline'); };
-  const result = await weave({ embedder: failing });
-  assert.equal(result.meta.source, 'keywords');
-  assert.ok(effectById(result.fateId));
-  assert.ok(result.next_question.length > 10);
-});
-
-test('cosine similarity behaves', () => {
-  assert.equal(_internals.cosine([1, 0], [1, 0]), 1);
-  assert.equal(_internals.cosine([1, 0], [0, 1]), 0);
-  assert.equal(_internals.cosine([0, 0], [1, 1]), 0);
+test('the keyword path still works when the server cannot read the answer', async () => {
+  for (const nothing of [null, { families: {}, poles: {} }]) {
+    const result = await weave({ read: async () => nothing });
+    assert.equal(result.meta.source, 'keywords');
+    assert.ok(effectById(result.fateId));
+    assert.ok(result.next_question.length > 10);
+  }
 });
 
 test('hashing is stable and spreads', () => {

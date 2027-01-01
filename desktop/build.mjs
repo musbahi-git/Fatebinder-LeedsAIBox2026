@@ -12,43 +12,18 @@
 import { packager } from '@electron/packager';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
 const DIST = path.join(ROOT, 'dist');
-const CACHE = path.join(HERE, '.cache');
 const ONLINE = 'wss://fatebinder-2066-server.onrender.com';
 const { version } = JSON.parse(await readFile(path.join(HERE, 'package.json')));
 
 const wanted = process.argv.slice(2);
 const want = (name) => wanted.length === 0 || wanted.includes(name);
-
-// The sentence model that reads answers, pinned so a build is repeatable.
-const MODEL = {
-  id: 'Xenova/all-MiniLM-L6-v2',
-  revision: '751bff37182d3f1213fa05d7196b954e230abad9',
-  files: ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx'],
-};
-
-async function exists(file) {
-  try { await stat(file); return true; } catch { return false; }
-}
-
-async function fetchModel() {
-  const home = path.join(CACHE, MODEL.revision, MODEL.id);
-  for (const name of MODEL.files) {
-    const file = path.join(home, name);
-    if (await exists(file)) continue;
-    const response = await fetch(`https://huggingface.co/${MODEL.id}/resolve/${MODEL.revision}/${name}`);
-    if (!response.ok) throw new Error(`${name}: ${response.status}`);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, Buffer.from(await response.arrayBuffer()));
-  }
-  return path.join(CACHE, MODEL.revision);
-}
 
 /** The game itself: no tests, no tooling, every library on board. */
 async function assembleGame(out) {
@@ -59,25 +34,9 @@ async function assembleGame(out) {
   for (const dir of ['client', 'fate', 'vendor']) {
     await cp(path.join(ROOT, dir), path.join(out, dir), { recursive: true, filter: shipped });
   }
-  const runtime = path.join(out, 'vendor', 'transformers');
-  await mkdir(runtime, { recursive: true });
-  const modules = path.join(HERE, 'node_modules');
-  await cp(path.join(modules, '@huggingface/transformers/dist/transformers.min.js'), path.join(runtime, 'transformers.min.js'));
-  await cp(path.join(modules, '@huggingface/transformers/LICENSE'), path.join(runtime, 'LICENSE'));
-  for (const ext of ['mjs', 'wasm']) {
-    const name = `ort-wasm-simd-threaded.asyncify.${ext}`;
-    await cp(path.join(modules, 'onnxruntime-web/dist', name), path.join(runtime, name));
-  }
-  await cp(await fetchModel(), path.join(out, 'vendor', 'models'), { recursive: true });
   await cp(path.join(ROOT, 'LICENSE'), path.join(out, 'LICENSE.txt'));
   await cp(path.join(HERE, 'THIRD-PARTY.txt'), path.join(out, 'THIRD-PARTY.txt'));
-  await writeFile(path.join(out, 'client', 'config.js'), `window.FATEBINDER_CONFIG = ${JSON.stringify({
-    WS_URL: ONLINE,
-    NARRATOR_DEFAULT: false,
-    TRANSFORMERS_URL: './vendor/transformers/transformers.min.js',
-    WASM_PATH: './vendor/transformers/',
-    MODEL_PATH: './vendor/models/',
-  }, null, 2)};\n`);
+  await writeFile(path.join(out, 'client', 'config.js'), `window.FATEBINDER_CONFIG = ${JSON.stringify({ WS_URL: ONLINE })};\n`);
 }
 
 function buildServer(target) {

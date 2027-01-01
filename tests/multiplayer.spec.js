@@ -36,14 +36,14 @@ test('leaving a cave resets the run and another can be entered', async ({ page }
   expect(second.session.mode).toBe('solo');
 });
 
-test('whoever answers is asked again, and a downed miner gets up for everyone', async ({ page }) => {
+test('an answer is read, whoever gave it is asked again, and a downed miner gets up for everyone', async ({ page }) => {
   // A page with no game on it, so the sockets are not waiting behind a render.
   await page.goto('/package.json');
   const result = await page.evaluate(async () => {
     const room = `protocol-${Date.now()}`;
     const open = (name) => new Promise((resolve) => {
       const socket = new WebSocket('ws://127.0.0.1:4000');
-      const client = { socket, prompts: 0, chunks: [], health: {}, lowest: {}, strikes: [] };
+      const client = { socket, prompts: 0, chunks: [], health: {}, lowest: {}, strikes: [], readings: [] };
       socket.onopen = () => socket.send(JSON.stringify({ Join: { room_id: room, name } }));
       socket.onmessage = (event) => {
         const msg = JSON.parse(event.data);
@@ -51,6 +51,7 @@ test('whoever answers is asked again, and a downed miner gets up for everyone', 
         if (msg.FatePrompt) client.prompts += 1;
         if (msg.ChunkData) client.chunks.push(msg.ChunkData);
         if (msg.FateStrike) client.strikes.push(msg.FateStrike);
+        if (msg.AnswerRead) client.readings.push(msg.AnswerRead);
         if (msg.StateSync) {
           for (const [id, p] of Object.entries(msg.StateSync.players)) {
             client.health[id] = p.health;
@@ -81,6 +82,13 @@ test('whoever answers is asked again, and a downed miner gets up for everyone', 
     mine();
     await until(() => a.prompts === 1);
     const first = a.prompts;
+    // Asked twice at once, so the second is turned away rather than queued.
+    a.socket.send(JSON.stringify({ ReadAnswer: { id: 7, text: 'All of that treasure is coming home with me.' } }));
+    a.socket.send(JSON.stringify({ ReadAnswer: { id: 8, text: 'And this.' } }));
+    await until(() => a.readings.length === 2);
+    const reading = a.readings.find((r) => r.id === 7);
+    const closest = Object.entries(reading.families).sort((x, y) => y[1] - x[1])[0][0];
+    const refused = Object.keys(a.readings.find((r) => r.id === 8).families).length;
     a.socket.send(JSON.stringify({ ResolvedMoralChoice: {
       player_id: b.id, title: 'Test', next_question: 'And now?', player_answer: 'x'.repeat(900),
       source_id: a.id, source_name: 'Asker', source_question: 'What?',
@@ -92,8 +100,13 @@ test('whoever answers is asked again, and a downed miner gets up for everyone', 
     await until(() => a.prompts === 2);
     const rose = await until(() => a.health[b.id] === 30);
     a.socket.close(); b.socket.close();
-    return { first, second: a.prompts, fell, rose, quoted: b.strikes[0]?.source_answer.length };
+    return { first, second: a.prompts, fell, rose, quoted: b.strikes[0]?.source_answer.length,
+      closest, refused, families: Object.keys(reading.families).length, poles: Object.keys(reading.poles).length,
+      spoke: b.strikes[0]?.cave_line.length > 10 };
   });
-  expect(result).toEqual({ first: 1, second: 2, fell: true, rose: true, quoted: 280 });
+  expect(result).toEqual({
+    first: 1, second: 2, fell: true, rose: true, quoted: 280,
+    closest: 'fortune', refused: 0, families: 25, poles: 50, spoke: true,
+  });
 });
 });
