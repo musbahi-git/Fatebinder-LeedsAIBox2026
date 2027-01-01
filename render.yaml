@@ -15,5 +15,8 @@ services:
     buildCommand: sh scripts/render-config.sh
     staticPublishPath: ./
     envVars:
+      # A literal, because Render left ${service.url} unresolved and the page
+      # ended up pointing at a host called "${fatebinder-2066-server.url}".
+      # Rename the server service and this needs the same edit.
       - key: GAME_SERVER_URL
-        value: ${fatebinder-2066-server.url}
+        value: https://fatebinder-2066-server.onrender.com

@@ -11,7 +11,8 @@ host=${host%/}
 
 case "$GAME_SERVER_URL" in
   https://*) scheme=wss ;;
-  *) scheme=ws ;;
+  http://*)  scheme=ws ;;
+  *)         scheme=wss ;;  # a bare host is a hosted service, which is https
 esac
 
 printf "window.FATEBINDER_CONFIG = { WS_URL: '%s://%s' };\n" "$scheme" "$host" > client/config.js
