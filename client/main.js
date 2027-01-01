@@ -818,29 +818,58 @@ function chunkLoadedAt(x, y, z) {
 }
 
 // Nearest patch of open floor with room to stand and step, so nobody starts
-// wedged in a pocket of rock.
+// wedged in a pocket of rock. Waits for a decent slice of terrain first, so a
+// few early chunks cannot decide where a player begins.
 function findSpawn() {
-  let best = null, bestDist = Infinity;
-  let fallback = null, fallbackDist = Infinity;
-  for (const [key, c] of Object.entries(chunks)) {
-    if (!c.loaded) continue;
-    const [cx, cy, cz] = key.split(',').map(Number);
+  const loaded = Object.values(chunks).filter(c => c.loaded);
+  if (loaded.length < 12) return null;
+
+  const floors = [];
+  for (const c of loaded) {
     for (let i = 0; i < c.voxels.length; i++) {
       if (c.voxels[i] < 1) continue;
       const x = i % CHUNK_SIZE, y = Math.floor(i / CHUNK_SIZE) % CHUNK_SIZE, z = Math.floor(i / (CHUNK_SIZE * CHUNK_SIZE));
-      const wx = cx * CHUNK_SIZE + x, wy = cy * CHUNK_SIZE + y, wz = cz * CHUNK_SIZE + z;
+      const wx = c.cx * CHUNK_SIZE + x, wy = c.cy * CHUNK_SIZE + y, wz = c.cz * CHUNK_SIZE + z;
       if (solidAt(wx, wy + 1, wz) || solidAt(wx, wy + 2, wz)) continue;
-      const d = wx * wx + wz * wz;
-      if (d < fallbackDist) { fallbackDist = d; fallback = [wx, wy + 2.1, wz]; }
-      let roomy = true;
-      for (let dx = -1; dx <= 1 && roomy; dx++)
-        for (let dz = -1; dz <= 1 && roomy; dz++)
-          for (let dy = 1; dy <= 2 && roomy; dy++)
-            if (solidAt(wx + dx, wy + dy, wz + dz)) roomy = false;
-      if (roomy && d < bestDist) { bestDist = d; best = [wx, wy + 2.1, wz]; }
+      floors.push([wx, wy, wz, wx * wx + wz * wz]);
     }
   }
+  if (floors.length === 0) return null;
+  floors.sort((a, b) => a[3] - b[3]);
+  const fallback = [floors[0][0], floors[0][1] + 2.1, floors[0][2]];
+
+  let best = null, bestScore = -1;
+  for (const [wx, wy, wz] of floors.slice(0, 24)) {
+    let roomy = true;
+    for (let dx = -1; dx <= 1 && roomy; dx++)
+      for (let dz = -1; dz <= 1 && roomy; dz++)
+        for (let dy = 1; dy <= 2 && roomy; dy++)
+          if (solidAt(wx + dx, wy + dy, wz + dz)) roomy = false;
+    if (!roomy) continue;
+    let score = 0;
+    for (let dx = -2; dx <= 2; dx++)
+      for (let dz = -2; dz <= 2; dz++)
+        for (let dy = 1; dy <= 3; dy++)
+          if (!solidAt(wx + dx, wy + dy, wz + dz)) score++;
+    if (score > bestScore) { bestScore = score; best = [wx, wy + 2.1, wz]; }
+  }
   return best ?? fallback;
+}
+
+// Start looking at open cave rather than a wall six inches from your face.
+function faceOpenSpace(x, y, z) {
+  const eye = Math.round(y);
+  let bestDir = null, bestRun = -1;
+  for (const [dx, dz] of [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]]) {
+    let run = 0;
+    for (let i = 1; i <= 6; i++) {
+      if (solidAt(Math.round(x) + dx * i, eye, Math.round(z) + dz * i)) break;
+      if (solidAt(Math.round(x) + dx * i, eye - 1, Math.round(z) + dz * i)) break;
+      run++;
+    }
+    if (run > bestRun) { bestRun = run; bestDir = [dx, dz]; }
+  }
+  if (bestRun > 0) camera.rotation.set(0, Math.atan2(-bestDir[0], -bestDir[1]), 0);
 }
 
 // Nearest air above a point inside rock.
@@ -879,6 +908,7 @@ function animate() {
     const spot = findSpawn();
     if (spot) {
       camera.position.set(spot[0], spot[1], spot[2]);
+      faceOpenSpace(spot[0], spot[1], spot[2]);
       velocity.set(0, 0, 0);
       spawned = true;
       onGround = true;
