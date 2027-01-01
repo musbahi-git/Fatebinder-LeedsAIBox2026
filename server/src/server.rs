@@ -81,7 +81,9 @@ pub async fn run() -> Result<()> {
         }
     });
 
-    let addr = "0.0.0.0:4000";
+    // Hosts hand out a port at runtime and expect the process to use it.
+    let port = std::env::var("PORT").unwrap_or_else(|_| "4000".to_string());
+    let addr = format!("0.0.0.0:{port}");
     let listener = TcpListener::bind(&addr).await?;
     println!("Listening on: {}", addr);
 

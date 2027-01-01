@@ -105,3 +105,44 @@ A cloud weaver (BrowserPod + Gemini, in `browserpod/`) is still wired up in
 Rust 1.70+
 node.js 18+ for browserpod
 npm
+
+## Running it
+
+Build and start the game server:
+
+```
+cargo build --release -p fatebinder-server
+./target/release/fatebinder-server
+```
+
+It listens on 4000 unless `PORT` says otherwise. Serve the repo root as static
+files (`python3 -m http.server 3000`) and open `http://localhost:3000`. The page
+loads three.js from a CDN, so it needs an internet connection.
+
+### Playing with other people
+
+The browser keeps the connection to whatever address `client/config.js` gives it.
+Empty means the same host on port 4000, which only works on your own machine.
+Point it at a public server and everyone can join:
+
+```js
+window.FATEBINDER_CONFIG = { WS_URL: 'wss://your-server.example' };
+```
+
+`wss://` is required when the page itself is served over https.
+
+Two free ways to get that address:
+
+- Render runs Rust directly from the repo. Build command `cargo build --release`,
+  start command `./target/release/fatebinder-server`. It passes `PORT` in for you.
+  The free plan gives 750 instance hours a month and sleeps after fifteen minutes
+  without traffic, so the first visit after a quiet spell waits about a minute.
+  Seven dollars a month keeps it awake.
+- Your own machine plus a tunnel, if you would rather not pay or wait. Run the
+  server and static files as above, then expose them with something like a
+  Cloudflare or Tailscale tunnel. Free, no cold start, but only up while the
+  machine is.
+
+Either way the static files need a home too: GitHub Pages serves this repo as-is.
+Whichever host you use, put its https address in `client/config.js` as `wss://`
+before you publish.
