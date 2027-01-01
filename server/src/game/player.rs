@@ -1,4 +1,4 @@
-// Defining a player str4uct so we can send it as json to the clients
+// Defining a player struct so we can send it as json to the clients
 
 use serde::{Serialize, Deserialize};
 use uuid::Uuid;

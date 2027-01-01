@@ -1,6 +1,7 @@
 // client/main.js — Fatebinder browser client
 // Full instrumentation for Fate Weaver flow:
-//   FatePrompt -> modal -> BrowserPod+Gemini -> ResolvedMoralChoice -> FateResult
+//   FatePrompt -> modal -> local fate engine -> ResolvedMoralChoice -> FateResult
+//   (a BrowserPod + Gemini weaver is still wired up and available, off by default)
 //
 // Keys read from window.FATEBINDER_CONFIG (client/config.local.js).
 // NEVER put real keys in source.
@@ -8,6 +9,7 @@
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
+import { weaveFate, summariseChronicle } from '../fate/engine.js';
 
 // ─────────────────────────────────────────────────────────────
 //  CONFIG — read from window.FATEBINDER_CONFIG (client/config.local.js)
@@ -16,16 +18,18 @@ import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
 const CFG               = window.FATEBINDER_CONFIG ?? {};
 const BROWSERPOD_API_KEY = CFG.BROWSERPOD_API_KEY ?? '';
 const GEMINI_API_KEY     = CFG.GEMINI_API_KEY ?? '';
+// Fates are woven locally by default. Flip this on in client/config.local.js to
+// send them through the BrowserPod weaver instead, which needs both keys.
+const USE_CLOUD_WEAVER   = CFG.USE_CLOUD_WEAVER === true;
 
 console.log('[Fatebinder] FATEBINDER_CONFIG:', CFG);
 console.log('[Fatebinder] BROWSERPOD_API_KEY present:', !!BROWSERPOD_API_KEY);
 console.log('[Fatebinder] GEMINI_API_KEY present:', !!GEMINI_API_KEY);
 
-if (!BROWSERPOD_API_KEY) {
-  console.error('[Fatebinder] Set BROWSERPOD_API_KEY in client/config.local.js');
-}
-if (!GEMINI_API_KEY) {
-  console.error('[Fatebinder] Set GEMINI_API_KEY in client/config.local.js');
+if (!USE_CLOUD_WEAVER) {
+  console.log('[Fatebinder] Weaving fates locally');
+} else if (!BROWSERPOD_API_KEY || !GEMINI_API_KEY) {
+  console.warn('[Fatebinder] Cloud weaver is on but a key is missing, so fates stay local');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -185,6 +189,7 @@ export async function callFateWeaver(input) {
 const ROOM_ID = 'test';
 let ws             = null;
 let myId           = null;
+let myName         = 'Miner_' + Math.floor(Math.random() * 1000);
 let otherPlayers   = {};
 let chunks         = {};
 const CHUNK_SIZE   = 16;
@@ -194,6 +199,7 @@ let lastPingTime    = 0;
 let dilemmaActive   = false;   // true while fate modal is shown
 let currentQuestion = '';       // question text for the active modal
 let moralHistory    = [];       // local cache of past questions/answers
+let fateChronicle   = [];       // every fate woven this session, in order
 
 // ─────────────────────────────────────────────────────────────
 //  THREE.JS SETUP
@@ -343,7 +349,7 @@ function connect() {
   ws.onopen = () => {
     console.log('[WS] Connected to server');
     document.getElementById('hud-room').innerText = `Room: ${ROOM_ID}`;
-    ws.send(JSON.stringify({ Join: { room_id: ROOM_ID, name: 'Miner_' + Math.floor(Math.random() * 1000) } }));
+    ws.send(JSON.stringify({ Join: { room_id: ROOM_ID, name: myName } }));
     setInterval(() => { lastPingTime = performance.now(); }, 1000);
   };
 
@@ -411,9 +417,19 @@ function connect() {
             new THREE.MeshLambertMaterial({ color: 0x00ff00 }),
           );
           scene.add(mesh);
-          otherPlayers[uuid] = { mesh, targetPos: new THREE.Vector3().fromArray(pData.position) };
+          otherPlayers[uuid] = {
+            mesh,
+            targetPos: new THREE.Vector3().fromArray(pData.position),
+            name: pData.name,
+            health: pData.health ?? 100,
+            ore: pData.ore_count ?? 0,
+          };
         } else {
-          otherPlayers[uuid].targetPos.fromArray(pData.position);
+          const p = otherPlayers[uuid];
+          p.targetPos.fromArray(pData.position);
+          p.name   = pData.name ?? p.name;
+          p.health = pData.health ?? p.health;
+          p.ore    = pData.ore_count ?? p.ore;
         }
       }
       for (const uuid in otherPlayers) {
@@ -529,72 +545,122 @@ function hudLog(text) {
 }
 
 // ─────────────────────────────────────────────────────────────
-//  SUBMIT FATE QUESTION — BrowserPod + Gemini, then server
+//  FATE WEAVING — local engine by default, cloud weaver opt-in
 // ─────────────────────────────────────────────────────────────
-async function submitFateQuestion(question, answer) {
-  console.log('[FATE] submitFateQuestion called', { question, answer });
-
-  const hp  = document.getElementById('hud-hp')?.innerText.replace(/[^0-9-]/g, '') || '100';
-  const ore = document.getElementById('hud-ore')?.innerText.replace(/[^0-9-]/g, '') || '0';
-
-  const payload = {
+// Opt-in path: ask the BrowserPod weaver instead of the local engine. It knows
+// nothing about the party, so it always lands on the first other player.
+async function weaveWithCloud(question, answer, party) {
+  const ai = await callFateWeaver({
     question,
     answer,
-    worldSummary: `HP:${hp} Ore:${ore}`,
-    previousQuestions: moralHistory.slice(-5).map(h => h.question || h.title || ''),
-  };
+    worldSummary:      `HP:${hudNumber('hud-hp', 100)} Ore:${hudNumber('hud-ore', 0)}`,
+    previousQuestions: moralHistory.slice(-5).map((h) => h.question || h.title || ''),
+  });
 
-  let ai;
-  try {
-    ai = await callFateWeaver(payload);
-    console.log('[FATE] callFateWeaver returned:', ai);
-  } catch (e) {
-    console.error('[FATE] callFateWeaver threw:', e);
-    ai = {
-      effect_type: 'none',
-      effect_amount: 0,
-      effect_description: 'The Fates are silent.',
-      next_question: 'The echoes fade. Do you continue deeper?',
-      suggested_choices: ['Continue', 'Turn back'],
-    };
-  }
-
-  // Map effect_type -> hp_delta / ore_multiplier for the Rust server
-  const hpDelta = ai.effect_type === 'hp_gain'  ?  ai.effect_amount
-                : ai.effect_type === 'hp_loss'  ? -ai.effect_amount : 0;
+  const hpDelta = ai.effect_type === 'hp_gain' ?  ai.effect_amount
+                : ai.effect_type === 'hp_loss' ? -ai.effect_amount : 0;
   const oreMult = ai.effect_type === 'ore_gain' ? 1.0 + ai.effect_amount / 100
                 : ai.effect_type === 'ore_loss' ? 1.0 - ai.effect_amount / 100 : 1.0;
 
+  const others = party.filter((p) => p.id !== myId);
+  const target = others[0] ?? party[0];
+  const note   = ai.effect_description ?? 'The Fates are silent.';
+
+  return {
+    title:         note.split('.')[0] || 'Fate resolved',
+    narrative:     note,
+    next_question: ai.next_question ?? 'The echoes fade. Do you continue deeper?',
+    target:        { id: target?.id ?? myId, name: target?.name ?? myName, alone: others.length === 0 },
+    effect: {
+      hp_delta:          hpDelta,
+      ore_multiplier:    oreMult,
+      world_note:        note,
+      effect_type:       ai.effect_type ?? 'world_event',
+      effect_amount:     0,
+      suggested_choices: ai.suggested_choices ?? ['Continue', 'Turn back'],
+    },
+    chronicle: null,
+  };
+}
+
+function hudNumber(id, fallback) {
+  const raw = document.getElementById(id)?.innerText ?? '';
+  const n = parseInt(raw.replace(/[^0-9-]/g, ''), 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+async function submitFateQuestion(question, answer) {
+  console.log('[FATE] submitFateQuestion called', { question, answer });
+
+  // Everyone in the room, us included. The fate is going to land on somebody
+  // else, so the party has to be accurate about who is still standing.
+  const party = [
+    { id: myId, name: myName, health: hudNumber('hud-hp', 100), ore: hudNumber('hud-ore', 0) },
+    ...Object.entries(otherPlayers).map(([id, p]) => ({
+      id, name: p.name, health: p.health ?? 100, ore: p.ore ?? 0,
+    })),
+  ];
+
+  let result = null;
+
+  if (USE_CLOUD_WEAVER && BROWSERPOD_API_KEY && GEMINI_API_KEY) {
+    try {
+      result = await weaveWithCloud(question, answer, party);
+      console.log('[FATE] woven in the pod:', result.title);
+    } catch (e) {
+      console.warn('[FATE] cloud weaver failed, staying local:', e);
+    }
+  }
+
+  try {
+    result = result ?? weaveFate({
+      answer,
+      question,
+      actor:   { id: myId, name: myName },
+      party,
+      chronicle: fateChronicle,
+      seed:      myId ?? 'solo',
+    });
+    console.log('[FATE] woven:', result.fateId, '->', result.target.name, result.reasoning);
+  } catch (e) {
+    console.error('[FATE] weave failed:', e);
+    hudLog('The thread will not take. Answer again.');
+    return;
+  }
+
+  if (result.chronicle) fateChronicle = result.chronicle;
+  moralHistory.push({ question, answer, title: result.title, timestamp: Date.now() });
+
+  // Whoever the engine picked carries the consequence. Alone in the dark, that
+  // is us, and the engine says so itself.
+  const targetId = result.target.id ?? myId;
+
   const fateEffect = {
-    hp_delta:          hpDelta,
-    ore_multiplier:    oreMult,
-    world_note:        ai.effect_description,
-    effect_type:       ai.effect_type,
-    effect_amount:     ai.effect_amount,
-    suggested_choices: ai.suggested_choices ?? ['Continue', 'Turn back'],
+    hp_delta:          result.effect.hp_delta,
+    ore_multiplier:    result.effect.ore_multiplier,
+    world_note:        result.effect.world_note,
+    effect_type:       result.effect.effect_type,
+    effect_amount:     0,   // payload rides on the deltas, not a second channel
+    suggested_choices: result.effect.suggested_choices,
   };
 
-  console.log('[FATE] Sending ResolvedMoralChoice:', {
-    player_id:    myId,
-    title:        ai.effect_description.split('.')[0] || 'Fate resolved',
-    effect:       fateEffect,
-    next_question: ai.next_question,
-    player_answer: answer,
-  });
+  console.log('[FATE] Sending ResolvedMoralChoice:', { player_id: targetId, title: result.title, effect: fateEffect });
 
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
       ResolvedMoralChoice: {
-        player_id:     myId,
-        title:         ai.effect_description.split('.')[0] || 'Fate resolved',
+        player_id:     targetId,
+        title:         result.title,
         effect:        fateEffect,
-        next_question: ai.next_question,
+        next_question: result.next_question,
         player_answer: answer,
       },
     }));
   }
 
-  showEchoNotification(`Fate: ${ai.effect_description}`);
+  hudLog(`${result.title} — ${result.target.name ?? 'you'}`);
+  showEchoNotification(`${result.title}: ${result.narrative}`);
+  console.log('[FATE CHRONICLE]', summariseChronicle(fateChronicle));
 }
 
 // ─────────────────────────────────────────────────────────────

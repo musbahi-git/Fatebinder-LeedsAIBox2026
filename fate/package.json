@@ -1,0 +1,10 @@
+{
+  "name": "fatebinder-fate-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local fate weaver for Fatebinder: reads a player's answer and rewrites the game for somebody else.",
+  "scripts": {
+    "test": "node --test"
+  }
+}
