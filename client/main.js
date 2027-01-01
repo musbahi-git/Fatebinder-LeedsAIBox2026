@@ -760,6 +760,19 @@ function createMineParticles(pos) {
   particles.push({ mesh: pts, velocities, age: 0 });
 }
 
+// True when the middle of the screen is on rock close enough to break. Walks
+// the voxel grid instead of raycasting meshes, which is far cheaper per frame.
+function voxelInReach() {
+  camera.getWorldDirection(forwardVec);
+  for (let d = 0.4; d <= 8; d += 0.25) {
+    const bx = Math.round(camera.position.x + forwardVec.x * d);
+    const by = Math.round(camera.position.y + forwardVec.y * d);
+    const bz = Math.round(camera.position.z + forwardVec.z * d);
+    if (solidAt(bx, by, bz)) return true;
+  }
+  return false;
+}
+
 document.addEventListener('mousedown', e => {
   if (!controls.isLocked || e.button !== 0 || dilemmaActive) return;
   raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
@@ -800,6 +813,9 @@ const EYE_HEIGHT    = 1.6;
 const GRAVITY       = 19.6;
 let onGround        = false;
 let spawned         = false;
+let aimClock        = 0;
+
+const crosshairEl = document.getElementById('crosshair');
 
 // The server owns the voxels, so ask it rather than guessing at noise.
 function solidAt(bx, by, bz) {
@@ -1003,6 +1019,12 @@ function animate() {
 
   for (const uuid in otherPlayers) {
     otherPlayers[uuid].mesh.position.lerp(otherPlayers[uuid].targetPos, 0.2);
+  }
+
+  aimClock += delta;
+  if (aimClock > 0.12) {
+    aimClock = 0;
+    crosshairEl.classList.toggle('can-mine', controls.isLocked && !dilemmaActive && voxelInReach());
   }
 
   renderer.render(scene, camera);
