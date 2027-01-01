@@ -10,7 +10,7 @@ Fatebinder 2066 is a 3D multiplayer roguelike game, built with:
   - Frontend: Three.js for the 3d Rendering (and some vanilla js)
   - Multiplayer: Browserpod node.js with Socket.io
  
-Players mine procedural Martian caves in first-person with VR support. Crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
+Players mine procedural Martian caves in first-person with VR support. The cave sets small tasks that pay in gear, and crew actions are linked by fates woven by a small local model: someone answers the cave's question, and somebody else in the party pays for it.
 
 ## Tech Stack
 
@@ -51,6 +51,34 @@ the same rock
 red walls, ore deposits, gems, hazards
 ore and gems sit on open rock faces rather than buried in solid stone, so they can
 be spotted and reached
+
+### The cave's deeds
+
+The cave asks for things one at a time, in its own order, and pays in gear. A
+panel in the top right shows what it wants and how far along you are; finishing
+one gets a few lines of narration and a tool that changes how the cave plays.
+
+The first nine asks:
+
+- Break ten blocks, which earns the Stone Pick and a longer reach.
+- Bring back three ore, which earns the Cave Wick and a brighter lamp.
+- Answer the cave once, which earns the Chalk Mark: ore glows in the rock.
+- Break thirty blocks, which earns the Deep Boots: quicker feet, a higher jump.
+- Free one gem, which earns the Gem Edge and another step of reach.
+- Go twelve blocks deeper, which earns the Deep Lantern.
+- Carry fifteen ore, which earns the Iron Pick.
+- Break a hundred blocks, which earns the Ember Pick.
+- Bring a hundred ore to the mouth, which is the way out.
+
+Deeds count what the player actually does: blocks broken, ore held, gems freed,
+answers given, depth reached. They are paid in the order the cave tells them, so
+work done early is remembered and paid the moment its turn comes. The counters
+and the gear live in `fate/deeds.js`, which is plain data and pure functions, so
+the whole chain can be tested without a browser:
+
+```
+node --test fate/deeds.test.mjs
+```
 
 ### Multiplayer
 - Socket.io rooms (share the regular qr code to join)

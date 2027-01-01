@@ -21,6 +21,56 @@
             box-shadow: 0 0 10px 2px rgba(255, 194, 61, 0.75);
         }
         .hud-stat { font-size: 20px; font-weight: bold; margin-bottom: 5px; color: #ff6600; }
+
+        /* The cave's list of small tasks, top right so it never fights the HUD */
+        #deed-panel {
+            position: absolute; top: 12px; right: 14px; z-index: 6;
+            width: 320px; max-width: 34vw; padding: 14px 16px 12px;
+            background: rgba(28, 0, 0, 0.74);
+            border-left: 3px solid #ff6600;
+            border-radius: 4px;
+            pointer-events: none;
+            text-shadow: 1px 1px 0 #000;
+            opacity: 0; transition: opacity 0.6s ease;
+        }
+        body.playing #deed-panel { opacity: 1; }
+        .deed-eyebrow {
+            font-size: 11px; letter-spacing: 3px; text-transform: uppercase;
+            color: #ff8a3d; margin-bottom: 6px;
+        }
+        .deed-title { font-size: 17px; font-weight: bold; color: #ffd9a8; margin-bottom: 6px; }
+        .deed-line { font-size: 12px; line-height: 1.5; color: #d8a184; margin-bottom: 10px; }
+        .deed-meter { display: flex; align-items: center; gap: 9px; }
+        .deed-bar {
+            flex: 1; height: 6px; background: rgba(255, 102, 0, 0.18);
+            border-radius: 3px; overflow: hidden;
+        }
+        .deed-bar-fill {
+            width: 0%; height: 100%; background: #ff8a2b;
+            transition: width 0.35s ease;
+        }
+        .deed-count { font-size: 11px; color: #ffb37a; white-space: nowrap; }
+
+        /* A deed being finished, spoken in the cave's voice */
+        #deed-toast {
+            position: absolute; left: 50%; bottom: 8%; z-index: 40;
+            width: 620px; max-width: 84vw; padding: 20px 24px;
+            background: rgba(34, 0, 0, 0.93);
+            border: 2px solid #ff6600; border-radius: 6px;
+            text-align: center; pointer-events: none;
+            opacity: 0; transform: translate(-50%, 14px);
+            transition: opacity 0.5s ease, transform 0.5s ease;
+            text-shadow: 1px 1px 0 #000;
+        }
+        #deed-toast.show { opacity: 1; transform: translate(-50%, 0); }
+        .deed-toast-eyebrow {
+            font-size: 10px; letter-spacing: 4px; text-transform: uppercase;
+            color: #ff8a3d; margin-bottom: 9px;
+        }
+        .deed-toast-text { font-size: 15px; line-height: 1.65; color: #ffd9a8; }
+        .deed-toast-reward {
+            font-size: 12px; letter-spacing: 1px; color: #ffb347; margin-top: 12px;
+        }
         
         /* Fate Modal Styles */
         #fate-modal {
@@ -66,10 +116,21 @@
         <div class="hud-stat" id="hud-room">Room: connecting...</div>
         <div class="hud-stat" id="hud-hp">HP: 100</div>
         <div class="hud-stat" id="hud-ore">Ore: 0</div>
+        <div class="hud-stat" id="hud-gear">Gear: bare hands</div>
         <div class="hud-stat" id="hud-ping">Ping: -- ms</div>
         <div class="hud-stat" id="hud-msg" style="color:red;"></div>
     </div>
     
+    <div id="deed-panel">
+        <div class="deed-eyebrow">The cave asks</div>
+        <div class="deed-title">Break ten blocks</div>
+        <div class="deed-line">The cave has held its shape a long time.</div>
+        <div class="deed-meter">
+            <div class="deed-bar"><div class="deed-bar-fill"></div></div>
+            <div class="deed-count">0 / 10 blocks</div>
+        </div>
+    </div>
+
     <div id="crosshair"></div>
 
     <div id="fate-modal">
@@ -83,6 +144,12 @@
             ></textarea>
             <button class="fate-btn" id="fate-submit" style="margin-top:12px;">Submit Answer</button>
         </div>
+    </div>
+
+    <div id="deed-toast">
+        <div class="deed-toast-eyebrow">The cave says</div>
+        <div class="deed-toast-text"></div>
+        <div class="deed-toast-reward"></div>
     </div>
 
     <div id="echoNotif"></div>

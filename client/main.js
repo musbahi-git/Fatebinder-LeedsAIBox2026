@@ -10,6 +10,10 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { summariseChronicle } from '../fate/engine.js';
 import { weaveFateWithModel, warmModel } from '../fate/weaver.js';
+import {
+  createProgress, currentDeed, gearFrom, noteEvent, progressLabel,
+  progressTowards, rewardNames,
+} from '../fate/deeds.js';
 
 // ─────────────────────────────────────────────────────────────
 //  CONFIG — read from window.FATEBINDER_CONFIG (client/config.local.js)
@@ -196,6 +200,11 @@ let chunks         = {};
 const CHUNK_SIZE   = 16;
 
 let oreCount        = 0;
+// The cave's list of small tasks, and the gear earned from it so far.
+let deedProgress    = createProgress();
+let gear            = gearFrom(deedProgress);
+let spawnY          = null;
+let deedClock       = 0;
 let lastPingTime    = 0;
 let dilemmaActive   = false;   // true while fate modal is shown
 let currentQuestion = '';       // question text for the active modal
@@ -233,8 +242,14 @@ instructions.addEventListener('click', () => {
   if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
   controls.lock();
 });
-controls.addEventListener('lock',   () => { instructions.style.display = 'none'; });
-controls.addEventListener('unlock', () => { instructions.style.display = 'flex';  });
+controls.addEventListener('lock',   () => {
+  instructions.style.display = 'none';
+  document.body.classList.add('playing');
+});
+controls.addEventListener('unlock', () => {
+  instructions.style.display = 'flex';
+  document.body.classList.remove('playing');
+});
 
 // ─────────────────────────────────────────────────────────────
 //  PROCEDURAL WORLD
@@ -454,7 +469,10 @@ function connect() {
         const oreEl = document.getElementById('hud-ore');
         if (oreEl) {
           const cur = parseInt(oreEl.innerText.replace(/[^0-9-]/g, ''), 10) || 0;
-          oreEl.innerText = `Ore: ${Math.round(cur * rf.effect.ore_multiplier)}`;
+          const nextOre = Math.max(0, Math.round(cur * rf.effect.ore_multiplier));
+          oreEl.innerText = `Ore: ${nextOre}`;
+          oreCount = nextOre;
+          recordDeedEvent({ type: 'ore', value: oreCount });
         }
       }
       moralHistory.push({
@@ -494,7 +512,11 @@ function connect() {
       const sync = msg.StateSync;
       for (const [uuid, pData] of Object.entries(sync.players)) {
         if (uuid === myId) {
-          oreCount = pData.ore_count ?? oreCount;
+          const nextOre = pData.ore_count ?? oreCount;
+          if (nextOre !== oreCount) {
+            oreCount = nextOre;
+            recordDeedEvent({ type: 'ore', value: oreCount });
+          }
           document.getElementById('hud-ore').innerText = `Ore: ${oreCount}`;
           continue;
         }
@@ -642,6 +664,91 @@ function hudLog(text) {
 }
 
 // ─────────────────────────────────────────────────────────────
+//  THE CAVE'S DEEDS
+//  Small tasks, told in order, each one paying out gear. The counters live in
+//  fate/deeds.js so the same list can be tested without a browser.
+// ─────────────────────────────────────────────────────────────
+function refreshDeedPanel() {
+  const panel = document.getElementById('deed-panel');
+  if (!panel) return;
+  const titleEl = panel.querySelector('.deed-title');
+  const lineEl  = panel.querySelector('.deed-line');
+  const countEl = panel.querySelector('.deed-count');
+  const fillEl  = panel.querySelector('.deed-bar-fill');
+  const deed    = currentDeed(deedProgress);
+
+  if (!deed) {
+    titleEl.textContent = 'Nothing left to ask';
+    lineEl.textContent  = 'The cave is quiet. Take the ore and go home.';
+    countEl.textContent = '';
+    fillEl.style.width  = '100%';
+    return;
+  }
+
+  const { have, need } = progressTowards(deedProgress, deed);
+  titleEl.textContent = deed.title;
+  lineEl.textContent  = deed.line;
+  countEl.textContent = progressLabel(deed, have, need);
+  fillEl.style.width  = `${Math.round((have / need) * 100)}%`;
+}
+
+let deedToastBusy = false;
+const deedToastQueue = [];
+
+function showDeedToast(deed) {
+  deedToastQueue.push(deed);
+  pumpDeedToasts();
+}
+
+function pumpDeedToasts() {
+  if (deedToastBusy || deedToastQueue.length === 0) return;
+  const deed = deedToastQueue.shift();
+  const toast = document.getElementById('deed-toast');
+  if (!toast) return;
+  toast.querySelector('.deed-toast-text').textContent = deed.done;
+  toast.querySelector('.deed-toast-reward').textContent =
+    deed.id === 'hundred-ore' ? 'The cave has nothing left to ask.' : `You earned: ${deed.reward.name}`;
+  toast.classList.add('show');
+  deedToastBusy = true;
+  setTimeout(() => {
+    toast.classList.remove('show');
+    deedToastBusy = false;
+    setTimeout(pumpDeedToasts, 600);
+  }, 7500);
+}
+
+function refreshOreGlow() {
+  const ore = VOXEL_MATERIALS[2];
+  const gem = VOXEL_MATERIALS[3];
+  if (ore) ore.emissiveIntensity = gear.oreGlow;
+  if (gem) gem.emissiveIntensity = gear.oreGlow;
+}
+
+function applyGear() {
+  gear = gearFrom(deedProgress);
+  recomputeFates();
+  refreshOreGlow();
+  const names = rewardNames(deedProgress);
+  const el = document.getElementById('hud-gear');
+  if (el) el.innerText = `Gear: ${names.length ? names[names.length - 1] : 'bare hands'}`;
+}
+
+// Every deed-relevant thing a player does comes through here.
+function recordDeedEvent(event) {
+  const { progress, completed } = noteEvent(deedProgress, event);
+  deedProgress = progress;
+  refreshDeedPanel();
+  if (completed.length === 0) return;
+
+  for (const deed of completed) {
+    console.log('[DEED]', deed.id, '->', deed.reward.name);
+    hudLog(`The cave marks it done: ${deed.title.toLowerCase()}.`);
+    showDeedToast(deed);
+  }
+  applyGear();
+}
+
+// ─────────────────────────────────────────────────────────────
 //  FATE WEAVING — local engine by default, cloud weaver opt-in
 // ─────────────────────────────────────────────────────────────
 // Opt-in path: ask the BrowserPod weaver instead of the local engine. It knows
@@ -763,6 +870,7 @@ async function submitFateQuestion(question, answer) {
         player_answer: answer,
       },
     }));
+    recordDeedEvent({ type: 'answer' });
   }
 
   hudLog(`${result.title} — ${result.target.name ?? 'you'}`);
@@ -834,7 +942,13 @@ document.addEventListener('mousedown', e => {
     let lx = ((gx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     let ly = ((gy % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
     let lz = ((gz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const blockIndex = lx + ly * CHUNK_SIZE + lz * CHUNK_SIZE * CHUNK_SIZE;
+    const blockType  = bestChunk.voxels[blockIndex];
     if (bestChunk.removeVoxel(lx, ly, lz)) {
+      recordDeedEvent({
+        type: 'mine',
+        block: blockType === 3 ? 'gem' : blockType === 2 ? 'ore' : 'rock',
+      });
       createMineParticles(new THREE.Vector3(gx, gy, gz));
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({
@@ -1089,6 +1203,12 @@ function recomputeFates() {
   for (const fate of activeFates.values()) {
     applyFateKnob(fate.kind, fate.pole, fate.magnitude);
   }
+  // Earned gear sits under the fates: a bad turn can blunt a good pick, but it
+  // cannot take the pick out of your hands.
+  fateMods.reach *= gear.reach;
+  fateMods.lamp  *= gear.lamp;
+  fateMods.speed *= gear.speed;
+  fateMods.jump  *= gear.jump;
   refreshFateStatics();
 }
 
@@ -1179,6 +1299,7 @@ function animate() {
     const spot = findSpawn();
     if (spot) {
       camera.position.set(spot[0], spot[1], spot[2]);
+      if (spawnY === null) spawnY = spot[1];
       faceOpenSpace(spot[0], spot[1], spot[2]);
       velocity.set(0, 0, 0);
       spawned = true;
@@ -1281,6 +1402,13 @@ function animate() {
     otherPlayers[uuid].mesh.position.lerp(otherPlayers[uuid].targetPos, 0.2);
   }
 
+  deedClock += delta;
+  if (deedClock > 0.5 && spawnY !== null) {
+    deedClock = 0;
+    const depth = Math.floor(spawnY - camera.position.y);
+    if (depth > deedProgress.counters.depth) recordDeedEvent({ type: 'depth', value: depth });
+  }
+
   aimClock += delta;
   if (aimClock > 0.12) {
     aimClock = 0;
@@ -1299,5 +1427,7 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+refreshDeedPanel();
+applyGear();
 console.log('3D Multiplayer Ready  (BrowserPod + Gemini instrumented)');
 animate();
