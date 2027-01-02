@@ -1,57 +1,34 @@
 // The fate catalogue.
 //
-// Twenty-five families of consequence, each with two poles, five intensities
-// and two durations. 25 x 2 x 5 x 2 = 500 distinct ways an answer can change
+// A hundred families of consequence, each with two poles, five intensities and
+// two durations. 100 x 2 x 5 x 2 = 2,000 distinct ways an answer can change
 // what happens to a player in the cave.
+//
+// Every pole also has a thread: the fate it can turn into when it lifts. So
+// the catalogue is a web rather than a list, and a strong answer keeps pulling
+// on it after the first consequence is over.
 //
 // Everything here is data: no network, no dependencies, and no random numbers.
 // The weaver picks one of these deliberately; the catalogue only describes
 // what each choice means.
 
-export const TIERS = [
-  { value: 0.18, word: 'faint', clause: 'Only just there.' },
-  { value: 0.35, word: 'mild', clause: 'Enough to notice.' },
-  { value: 0.55, word: 'marked', clause: 'Hard to mistake.' },
-  { value: 0.78, word: 'deep', clause: 'Impossible to ignore.' },
-  { value: 1.0, word: 'utter', clause: 'Nothing else gets through.' },
-];
+import { TIERS, DURATIONS, withEffects } from './families/build.js';
+import { FIRST } from './families/first.js';
+import { MORE_FAMILIES } from './families/index.js';
 
-export const DURATIONS = [
-  { seconds: 20, word: 'brief', clause: 'It lifts within twenty seconds.' },
-  { seconds: 45, word: 'lasting', clause: 'It will not lift for a while.' },
-];
-
-const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+export { TIERS, DURATIONS };
 
 // Each family: id, name, tags for semantic matching, two poles, a value
 // function turning (pole, intensity) into the number the game reads, and two
 // follow-up questions the weaver can ask next.
 function family(def) {
-  const effects = [];
-  for (const pole of def.poles) {
-    for (let t = 0; t < TIERS.length; t += 1) {
-      for (let d = 0; d < DURATIONS.length; d += 1) {
-        const tier = TIERS[t];
-        const span = DURATIONS[d];
-        effects.push({
-          id: `${def.id}:${pole.id}:${t + 1}:${d + 1}`,
-          family: def.id,
-          pole: pole.id,
-          tier: t + 1,
-          intensity: tier.value,
-          magnitude: def.value(pole.id, tier.value),
-          duration: span.seconds,
-          name: `${cap(tier.word)} ${pole.label}`,
-          note: pole.note,
-          tags: def.tags,
-        });
-      }
-    }
-  }
-  return { ...def, effects };
+  return withEffects({
+    ...def,
+    poles: def.poles.map((pole) => ({ ...pole, ...FIRST[`${def.id}:${pole.id}`] })),
+  });
 }
 
-export const FAMILIES = [
+const FIRST_FAMILIES = [
   family({
     id: 'stride',
     name: 'Stride',
@@ -715,7 +692,7 @@ export const FAMILIES = [
   family({
     id: 'vitality',
     name: 'Vitality',
-    tags: 'health, healing, wound, hurt, body, blood, saving a life, medicine, pain, mercy',
+    tags: 'health, healing, wound, hurt, body, blood, saving a life, rescue someone, save the child, medicine, pain, mercy',
     poles: [
       {
         id: 'mend',
@@ -730,7 +707,7 @@ export const FAMILIES = [
         note: 'A pain opens somewhere you cannot reach, and it does not close.',
       },
     ],
-    value: (pole, t) => Math.round(4 + 28 * t),
+    value: (pole, t) => Math.round(34 * t - 3),
     questions: [
       {
         q: 'Someone else paid for your choice. Do you heal them or yourself?',
@@ -804,10 +781,13 @@ export const FAMILIES = [
   }),
 ];
 
+export const FAMILIES = [...FIRST_FAMILIES, ...MORE_FAMILIES];
+
 export const EFFECTS = FAMILIES.flatMap((f) => f.effects);
 
 const FAMILY_INDEX = new Map(FAMILIES.map((f) => [f.id, f]));
 const EFFECT_INDEX = new Map(EFFECTS.map((e) => [e.id, e]));
+const POLE_INDEX = new Map(FAMILIES.flatMap((f) => f.poles.map((p) => [`${f.id}:${p.id}`, p])));
 
 export function familyById(id) {
   return FAMILY_INDEX.get(id) ?? null;
@@ -819,6 +799,26 @@ export function effectById(id) {
 
 export function effectsFor(familyId) {
   return FAMILY_INDEX.get(familyId)?.effects ?? [];
+}
+
+/** A pole by "family:pole", with its words, its thread and what it does. */
+export function poleByKey(key) {
+  return POLE_INDEX.get(key) ?? null;
+}
+
+/**
+ * What a fate turns into once it lifts, or null when it simply ends. Only an
+ * answer with some force behind it pulls the thread, and each turn is weaker
+ * and shorter than the one before.
+ */
+export function threadFrom({ family, pole, tier, turn = 0 } = {}) {
+  const level = Number(tier) || 0;
+  if (level < 3 || turn >= (level >= 5 ? 2 : 1)) return null;
+  const key = POLE_INDEX.get(`${family}:${pole}`)?.then;
+  if (!key) return null;
+  const [nextFamily, nextPole] = key.split(':');
+  const next = Math.max(1, level - 1 - turn);
+  return { family: nextFamily, pole: nextPole, tier: next, duration: turn ? 14 : 20 };
 }
 
 export function tierByNumber(n) {

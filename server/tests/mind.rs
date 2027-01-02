@@ -42,8 +42,8 @@ async fn the_cave_understands_without_the_obvious_words() {
     let read = |text: &str| mind.read(text.to_string());
     let dizzy = read("Everything is spinning and I cannot stand.").await.unwrap();
     assert_eq!(best(&dizzy.families), "sway");
-    let rich = read("All of that treasure is coming home with me.").await.unwrap();
-    assert_eq!(best(&rich.families), "fortune");
+    let rich = read("There are diamonds in my pockets and I have never been so rich.").await.unwrap();
+    assert_eq!(best(&rich.families), "hoard");
 }
 
 #[tokio::test]

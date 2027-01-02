@@ -127,17 +127,34 @@ runs on anything with a browser: no model to download, nothing for a phone to
 work out. If a reply takes longer than five seconds the game scores keywords
 instead, so a slow connection never stalls a session.
 
-The model picks one of 25 families (stride, spring, weight, reach, lamp, gloom,
-tremor, sway, invert, blur, fov, sense, ember, brine, moss, violet, vignette,
-pulse, static, mirror, whisper, glitch, vitality, fortune, lucid), one of two
-directions in that family, one of five severities and one of two durations.
-25 x 2 x 5 x 2 is 500 fates, each with its own wording, length and payload, so
-no two answers resolve the same way.
+The model picks one of a hundred families, from stride, lamp and gloom to rot,
+echo, debt and the second pair of footsteps behind you. Each has two directions,
+five severities and two lengths: 100 x 2 x 5 x 2 is 2,000 fates, each with its
+own wording and payload. Ordinary answers sit nearer some families than others,
+so each one is weighed against a list of them first (`fate/balance.js`) and has
+to earn its place.
 
-Consequences are felt rather than only printed: the lamp shrinks, the fog closes
-in, the ground gets heavier, strides lengthen, controls invert, the view blurs or
-bleeds colour, whispers start, ore and health move. Health and ore are settled by
-the server so every HUD agrees; the rest is applied on the client that was struck.
+Consequences are felt rather than only printed. A fate is written as data in
+`fate/families/`, and `client/fates/` turns that into the real thing:
+
+- what you see: about fifty ways of redrawing the finished picture, from frost and double vision to ink, pixels and somebody else's eyes
+- the cave itself: rock that breathes, sweats, rusts, grows moss or turns to gold
+- what is in it with you: rising water, flowers, graves, doors that lead to other doors, rats, a twin, something with a lantern
+- your body: wind, ropes, borrowed wings, hiccups, wrong hands, a few seconds taken back
+- your hands: a blunt pick, a whole seam at once, a swing you did not ask for
+- what you hear, all of it made on the spot
+
+Health and ore are settled by the server so every HUD agrees; the rest is
+applied on the client that was struck. Up to four can have hold of somebody at
+once, listed on the HUD with the time each has left.
+
+The fates are tied together. Every one of the 200 has a thread to another, and
+an answer with some force behind it pulls that thread: when the first fate lifts
+it turns into the next, and the cave's next question may follow the same line.
+The pause menu keeps a map of the web, with every fate you have met lit up.
+
+*Less shaking and flicker* in the menu takes out the flashing and most of the
+movement without taking out the fate.
 
 The largest fates step outside your eyes. The camera moves, the body you play
 becomes visible, and a short letterboxed scene plays with one line from the cave
@@ -160,7 +177,8 @@ read through by hand, and ship with the server in `server/model/cave-lines.txt`.
 When an answer comes in, the same sentence model finds the line closest to what
 was said that this player has not heard lately. Built with Llama.
 
-Editing the catalogue or the lines means working out their vectors again:
+Editing the catalogue, the lines or the sample answers in `scripts/answers.txt`
+means working out the vectors and the weighing again:
 
 ```
 node scripts/model-texts.mjs
@@ -257,7 +275,7 @@ the server, so the app is a few megabytes and needs a connection.
 export JAVA_HOME=... ANDROID_HOME=...        # JDK 17 or later, and SDK platform 36
 node desktop/build.mjs android               # dist/*.aab for Google Play, *.apk for a phone
 node desktop/build.mjs android-debug         # one a test can look inside
-node android/smoke.mjs dist/fatebinder-android-1.3.0-debug.apk
+node android/smoke.mjs dist/fatebinder-android-1.4.0-debug.apk
 ```
 
 The release build is signed when `android/keystore.properties` says where the
@@ -288,5 +306,5 @@ They start both servers if they are not already running, then walk, jump, mine,
 hold the pick, take a fate, check the narration card and the downed state, change
 the settings and reload, listen for sound and speech, meet another miner in a
 shared cave, report and block somebody, drop the connection and come back, and
-stage a cutscene through to its skip. One of
-them plays by touch.
+stage a cutscene through to its skip, run one fate into the next, and draw every
+kind of effect. One of them plays by touch.

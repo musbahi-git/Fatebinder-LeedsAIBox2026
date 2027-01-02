@@ -22,7 +22,7 @@ test('a hedged answer reads as guarded and calls for a small fate', () => {
   assert.equal(reading.nerve, 'guarded');
   assert.ok(reading.certainty < 0);
   assert.equal(tierForReading(reading), 1);
-  assert.equal(durationForReading(reading), 20);
+  assert.equal(durationForReading(reading), 30);
 });
 
 test('a flat refusal reads as blunt and carries force', () => {
@@ -40,7 +40,7 @@ test('a long answer with clause work is considered and holds longer', () => {
   assert.ok(reading.considered > 0.5, `considered was ${reading.considered}`);
   assert.ok(reading.wordCount > 30);
   assert.equal(reading.lengthBand, 'sprawling');
-  assert.equal(durationForReading(reading), 45);
+  assert.equal(durationForReading(reading), 60);
 });
 
 test('an empty answer is silent and lands softly', () => {

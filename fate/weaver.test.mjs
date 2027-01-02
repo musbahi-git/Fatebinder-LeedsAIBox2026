@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { FAMILIES, effectById, familyById } from './effects.js';
 import { weaveFate, meaningTexts, _internals } from './weaver.js';
+import { LEANINGS } from './balance.js';
 
 // A stand-in for the server's model: one dimension per keyword in the whole
 // catalogue, lit up when a text uses that word. It is not clever, but it
@@ -82,13 +83,13 @@ test('a greedy answer lands on fortune, not on mercy', async () => {
   assert.equal(result.meta.family, 'fortune');
 });
 
-test('the fate is one of the five hundred, fully formed', async () => {
+test('the fate is one of the two thousand, fully formed', async () => {
   const result = await weave();
   const effect = effectById(result.fateId);
   assert.ok(effect, 'fate id exists in the catalogue');
   assert.equal(result.effect.local_kind, effect.family);
   assert.equal(result.effect.local_pole, effect.pole);
-  assert.ok(result.effect.local_duration === 20 || result.effect.local_duration === 45);
+  assert.ok(result.effect.local_duration === 30 || result.effect.local_duration === 60);
   assert.match(result.effect.world_note, /I kneel, dress the wound/);
 });
 
@@ -164,12 +165,25 @@ test('otherwise the fate grows from the answer just given', async () => {
   assert.doesNotMatch(result.narrative, /Bryn/);
 });
 
-test('the next question comes from the same family as the fate', async () => {
-  const result = await weave();
-  const family = familyById(result.meta.family);
-  const texts = family.questions.map((q) => q.q);
-  assert.ok(texts.includes(result.next_question));
-  assert.deepEqual(result.next_choices.length, 3);
+test('the next question comes from the fate, or from what it is tied to', async () => {
+  const asked = (family) => family.questions.map((q) => q.q);
+  let along = 0;
+  for (let i = 0; i < 24; i += 1) {
+    const result = await weave({ answer: `I kneel, dress the wound and stay to heal them, time ${'again '.repeat(i)}.` });
+    const family = familyById(result.meta.family);
+    const pole = family.poles.find((p) => p.id === result.effect.local_pole);
+    const next = familyById(pole.then.split(':')[0]);
+    assert.ok([...asked(family), ...asked(next)].includes(result.next_question));
+    assert.equal(result.next_choices.length, 3);
+    if (!asked(family).includes(result.next_question)) along += 1;
+  }
+  assert.ok(along > 2 && along < 18, `${along} of 24 questions followed the thread`);
+});
+
+test('every family has been weighed against ordinary answers', () => {
+  // Missing one? Run the embed example in server/, which measures them all.
+  assert.deepEqual(Object.keys(LEANINGS), FAMILIES.map((f) => f.id));
+  for (const [family, leaning] of Object.entries(LEANINGS)) assert.ok(Math.abs(leaning) < 0.2, `${family} ${leaning}`);
 });
 
 test('the same answer and seed always weave the same fate', async () => {
@@ -223,8 +237,8 @@ test('a considered answer makes the fate hold longer', async () => {
     answer: 'If the tunnel keeps going, then I would follow it, because the only way out is deeper, and I would rather know what is down there than wait for it to come to me.',
   });
   assert.ok(considered.meta.reading.weight > clipped.meta.reading.weight);
-  assert.equal(considered.effect.local_duration, 45);
-  assert.equal(clipped.effect.local_duration, 20);
+  assert.equal(considered.effect.local_duration, 60);
+  assert.equal(clipped.effect.local_duration, 30);
 });
 
 test('greed aims the fate at the richest player, not the weakest', async () => {

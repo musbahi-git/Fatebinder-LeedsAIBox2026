@@ -56,6 +56,14 @@
         #hud-ping { color: #b8937d; font-size: 11px; letter-spacing: 0.08em; }
         #hud-msg { color: var(--bone); font-size: 12px; line-height: 1.45; max-width: 250px; margin-top: 6px; }
 
+        #hud-fates:not(:empty) { margin-top: 9px; padding-top: 8px; border-top: 1px solid rgba(255, 106, 31, 0.22); }
+        .hud-fate { margin-bottom: 7px; max-width: 230px; }
+        .hud-fate-name { font-size: 12px; font-weight: 650; color: #ffd9b3; }
+        .hud-fate-left { height: 2px; margin: 3px 0 2px; background: rgba(255, 154, 82, 0.2); }
+        .hud-fate-left i { display: block; height: 100%; background: var(--ember); transform-origin: left; }
+        .hud-fate-then { font-size: 10.5px; color: #c08a68; }
+        body.nameless .hud-stat:not(#hud-msg) { visibility: hidden; }
+
         #crosshair {
             position: absolute; top: 50%; left: 50%; width: 7px; height: 7px;
             background: rgba(255,255,255,0.88); border-radius: 50%; transform: translate(-50%, -50%);
@@ -282,6 +290,21 @@
         .pause-controls span { display: flex; justify-content: space-between; gap: 10px; }
         .pause-controls b { color: #e6a377; font-weight: 600; }
 
+        /* ── The web of fates ──────────────────────────────────── */
+        #web { margin-top: 20px; padding-top: 15px; border-top: 1px solid rgba(255, 106, 31, 0.14); }
+        .web-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.05em; color: #d8a184; }
+        .web-count { color: #ffb37a; }
+        .web-map svg { display: block; width: 100%; height: auto; margin: 10px 0 8px; }
+        .web-ring { fill: none; stroke: rgba(255, 154, 82, 0.1); stroke-width: 1; }
+        .web-thread { fill: none; stroke: rgba(255, 154, 82, 0.13); stroke-width: 1; }
+        .web-thread.known { stroke: rgba(255, 154, 82, 0.85); stroke-width: 1.5; }
+        .web-dot { fill: #4a2012; }
+        .web-dot.known { fill: #ff8a45; }
+        .web-dot.held { fill: #fff0df; stroke: #ff6a1f; stroke-width: 3; }
+        .web-reach { fill: transparent; cursor: pointer; }
+        .web-note { min-height: 42px; margin: 0; font-family: var(--serif); font-size: 13.5px; line-height: 1.5; color: #d6ab91; }
+        .web-note b { color: #ffe0b8; font-weight: 650; }
+
         /* ── People, reports and rules ─────────────────────────── */
         #people, #rules {
             display: none; position: fixed; inset: 0; z-index: 95;
@@ -435,7 +458,8 @@
         body.touch #key-hint { display: none; }
         body.touch #hud { top: 10px; left: calc(10px + env(safe-area-inset-left)); padding: 9px 12px 8px; min-width: 0; }
         body.touch #deed-panel { display: block; top: 10px; right: calc(10px + env(safe-area-inset-right)); width: 250px; padding: 11px 14px 10px; }
-        body.touch .deed-line { display: none; }
+        body.touch .deed-line, body.touch .hud-fate-then { display: none; }
+        body.touch #hud-msg { max-width: 190px; }
         body.touch #cave-voice { bottom: 14px; width: 560px; max-width: calc(54vw / var(--ui, 1)); padding: 13px 18px 12px; }
         body.touch .cave-voice-eyebrow { display: none; }
         body.touch .cave-voice-text { font-size: 16px; line-height: 1.5; }
@@ -456,7 +480,7 @@
         body.touch .start-status { margin: 10px auto 4px; }
         body.touch .setting-control input[type="checkbox"] { width: 24px; height: 24px; }
         @media (orientation: portrait) {
-            body.touch #cave-voice { bottom: 232px; max-width: calc(94vw / var(--ui, 1)); }
+            body.touch #cave-voice { bottom: 252px; max-width: calc(94vw / var(--ui, 1)); }
             body.touch #deed-panel { top: 76px; width: 230px; max-width: 60vw; }
         }
     </style>
@@ -479,6 +503,7 @@
         <div class="hud-stat" id="hud-ore">Ore: 0</div>
         <div class="hud-stat" id="hud-gear">Gear: a worn pick</div>
         <div class="hud-stat" id="hud-ping">Crew: 1</div>
+        <div id="hud-fates"></div>
         <div class="hud-stat" id="hud-msg"></div>
     </div>
 
@@ -553,6 +578,12 @@
                 <button class="pause-btn" id="pause-people" type="button">People and reports</button>
                 <button class="pause-btn" id="pause-leave" type="button">Leave this cave</button>
                 <button class="pause-btn" id="pause-quit" type="button" hidden>Quit game</button>
+            </div>
+
+            <div id="web">
+                <div class="web-head"><span>The web</span><span class="web-count"></span></div>
+                <div class="web-map"></div>
+                <p class="web-note"></p>
             </div>
 
             <div class="setting-row">

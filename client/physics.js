@@ -208,6 +208,17 @@ export function stepBody(state, input = {}, dtRaw = 1 / 60, world = {}, mods = {
   return { state: s, events };
 }
 
+/**
+ * Carry a body along without it having any say, the way wind, water or a rope
+ * does. It stops at walls and does not change the speed the body has itself.
+ */
+export function carry(state, dx, dz, bodyHits = () => false) {
+  const s = { ...state };
+  if (dx && !bodyHits(s.x + dx, s.y, s.z)) s.x += dx;
+  if (dz && !bodyHits(s.x, s.y, s.z + dz)) s.z += dz;
+  return s;
+}
+
 /** Add a shove to a body, the way a heavy consequence would. */
 export function applyImpulse(state, ix = 0, iy = 0, iz = 0) {
   return {

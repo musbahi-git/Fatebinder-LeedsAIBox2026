@@ -83,7 +83,7 @@ test('an answer is read, whoever gave it is asked again, and a downed miner gets
     await until(() => a.prompts === 1);
     const first = a.prompts;
     // Asked twice at once, so the second is turned away rather than queued.
-    a.socket.send(JSON.stringify({ ReadAnswer: { id: 7, text: 'All of that treasure is coming home with me.' } }));
+    a.socket.send(JSON.stringify({ ReadAnswer: { id: 7, text: 'There are diamonds in my pockets and I have never been so rich.' } }));
     a.socket.send(JSON.stringify({ ReadAnswer: { id: 8, text: 'And this.' } }));
     await until(() => a.readings.length === 2);
     const reading = a.readings.find((r) => r.id === 7);
@@ -106,7 +106,7 @@ test('an answer is read, whoever gave it is asked again, and a downed miner gets
   });
   expect(result).toEqual({
     first: 1, second: 2, fell: true, rose: true, quoted: 280,
-    closest: 'fortune', refused: 0, families: 25, poles: 50, spoke: true,
+    closest: 'hoard', refused: 0, families: 100, poles: 200, spoke: true,
   });
 });
 });

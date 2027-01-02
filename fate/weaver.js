@@ -1,6 +1,6 @@
 // The weaver.
 //
-// Turns an answer into one of 500 fates, including which way the fate turns,
+// Turns an answer into one of 2,000 fates, including which way the fate turns,
 // and into the next question the cave asks. What the answer means is worked
 // out by a small sentence model on the game server, which says how close the
 // answer came to each family of fate; the choice between them is made here.
@@ -13,8 +13,10 @@ import {
   TIERS,
   familyById,
   effectsFor,
+  poleByKey,
   durationWord,
 } from './effects.js';
+import { LEANINGS } from './balance.js';
 import {
   readAnswer,
   tierForReading,
@@ -29,7 +31,7 @@ function familyText(f) {
 }
 
 function poleText(p) {
-  return `${p.label}. ${p.keywords}. ${p.note}`;
+  return `${p.label}. ${p.keywords}.`;
 }
 
 /**
@@ -44,13 +46,28 @@ export function meaningTexts() {
   ]);
 }
 
+// People write "can't" and the catalogue says "cannot".
+function plainWords(text) {
+  return ` ${String(text || '').toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\bcan't\b/g, 'cannot')
+    .replace(/\bwon't\b/g, 'will not')
+    .replace(/n't\b/g, ' not')
+    .replace(/'d\b/g, ' would')
+    .replace(/'ll\b/g, ' will')
+    .replace(/'m\b/g, ' am')
+    .replace(/[^a-z0-9' ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()} `;
+}
+
 function scoreKeywords(text, keywords) {
-  const lower = ` ${String(text || '').toLowerCase()} `;
+  const words = plainWords(text);
   let score = 0;
   for (const raw of String(keywords || '').split(',')) {
     const tag = raw.trim().toLowerCase();
-    if (!tag) continue;
-    if (lower.includes(tag)) score += 1 + tag.length / 12;
+    // From the start of a word, so "ore" is not found inside "before".
+    if (tag && words.includes(` ${tag}`)) score += 1 + tag.length / 12;
   }
   return score;
 }
@@ -93,15 +110,28 @@ function bestFamilyByKeywords(text) {
   return best;
 }
 
-function bestFamilyByMeaning(closeness, text) {
+// How much less a fate appeals just after it has been told. The same kind of
+// answer twice running should not get the same cave twice running.
+function staleness(recent) {
+  const tired = new Map();
+  recent.slice(-10).reverse().forEach((id, ago) => {
+    tired.set(id, Math.max(tired.get(id) ?? 0, 0.16 * (1 - ago / 10)));
+  });
+  return tired;
+}
+
+function bestFamilyByMeaning(closeness, text, recent = []) {
   let best = null;
   let bestScore = -Infinity;
   const keywords = keywordScores(text);
+  const tired = staleness(recent);
   for (const f of FAMILIES) {
     const semantic = closeness[f.id];
     if (!Number.isFinite(semantic)) continue;
     const prior = Math.min(0.12, (keywords.get(f.id) || 0) * 0.02);
-    const score = semantic + prior;
+    // Some families sit near everything anybody says. LEANINGS is how near, on
+    // average, so that they have to earn it like the rest.
+    const score = semantic - (LEANINGS[f.id] ?? 0) * 0.75 + prior - (tired.get(f.id) ?? 0);
     if (score > bestScore) {
       best = f;
       bestScore = score;
@@ -132,7 +162,7 @@ function bestPoleByMeaning(family, closeness, text) {
   for (const p of family.poles) {
     const semantic = closeness[`${family.id}:${p.id}`];
     if (!Number.isFinite(semantic)) continue;
-    const prior = Math.min(0.1, scoreKeywords(text, p.keywords) * 0.02);
+    const prior = Math.min(0.15, scoreKeywords(text, p.keywords) * 0.03);
     const score = semantic + prior;
     if (score > bestScore) {
       best = p;
@@ -178,8 +208,12 @@ function chooseTarget(party, actor, bias = 'weakest') {
   return self || { id: actorId, name: (actor && actor.name) || 'you' };
 }
 
-function chooseQuestion(family, answer, reading, chronicleLength = 0) {
-  const list = family.questions || [];
+function chooseQuestion(family, pole, answer, reading, chronicleLength = 0) {
+  // One time in three the cave follows the fate's thread and asks about where
+  // it leads instead of where it has just been.
+  const thread = familyById(String(pole?.then ?? '').split(':')[0]);
+  const follow = thread && hashString(`${answer}|thread|${chronicleLength}`) % 3 === 0;
+  const list = (follow ? thread : family).questions || [];
   if (!list.length) {
     return { q: 'The cave waits. What do you do next?', choices: ['Go deeper', 'Turn back', 'Stay still'] };
   }
@@ -200,9 +234,9 @@ function quote(answer, max = 72, who = null) {
 }
 
 function buildNarrative(answer, effect, tier, who = null) {
-  const tail = effect.duration === 20
-    ? 'It fades within twenty seconds.'
-    : 'It holds for the better part of a minute.';
+  const tail = effect.duration === 30
+    ? 'It fades within half a minute.'
+    : 'It holds for a full minute.';
   return `${quote(answer, 72, who)} ${effect.note} ${tier.clause} ${tail}`;
 }
 
@@ -248,9 +282,10 @@ export async function weaveFate({
   let source = 'keywords';
   let semanticScore = null;
 
+  const recent = (chronicle || []).map((entry) => entry?.family).filter(Boolean);
   const meaning = await read(text);
   if (meaning && Object.keys(meaning.families ?? {}).length) {
-    family = bestFamilyByMeaning(meaning.families, text);
+    family = bestFamilyByMeaning(meaning.families, text, recent);
     pole = bestPoleByMeaning(family, meaning.poles ?? {}, text);
     source = 'model';
     semanticScore = Number((meaning.families[family.id] ?? 0).toFixed(3));
@@ -270,7 +305,7 @@ export async function weaveFate({
   const target = basis
     ? (party.find((p) => p && p.id === basis.id) || { id: basis.id, name: basisName })
     : chooseTarget(party, actor, targetBiasForReading(reading));
-  const next = chooseQuestion(family, answer, reading, chronicle.length);
+  const next = chooseQuestion(family, pole, answer, reading, chronicle.length);
 
   let hpDelta = 0;
   let effectType = 'world_event';
@@ -285,6 +320,11 @@ export async function weaveFate({
     const share = effect.magnitude / 100;
     oreMultiplier = Math.max(0.45, Math.min(1.8,
       effect.pole === 'gift' ? 1 + share : 1 - share));
+  } else {
+    // A few of the others cost or give back a little as well.
+    const chosen = poleByKey(`${family.id}:${effect.pole}`);
+    hpDelta = chosen?.hp?.(effect.intensity) ?? 0;
+    oreMultiplier = chosen?.ore?.(effect.intensity) ?? 1;
   }
 
   // The telling is built from the same numbers about to be applied, so it

@@ -16,11 +16,17 @@ import {
   progressTowards, rewardNames,
 } from '../fate/deeds.js';
 import {
-  createBodyState, stepBody, applyImpulse, speedOf,
+  createBodyState, stepBody, applyImpulse, speedOf, carry, DEFAULTS as GAIT,
 } from './physics.js';
+import { createFates } from './fates/index.js';
+import { createPushMemory, forgetPushes, pushBody } from './fates/push.js';
+import { createLedger } from './fates/ledger.js';
+import { createFateList } from './fates/list.js';
+import { createEyes } from './fates/eyes.js';
+import { createWeb } from './web.js';
 import { readAnswer } from '../fate/reading.js';
 import {
-  narrate, witnessNarration, hiddenNarration, shouldTellSource,
+  narrate, witnessNarration, hiddenNarration, shouldTellSource, quoteAnswer, turnNarration,
 } from '../fate/voice.js';
 import {
   createMinerModel, animateMiner, createPickaxe, animatePickaxe, swingPickaxe, disposeModel,
@@ -31,7 +37,7 @@ import { createPacer } from './pace.js';
 import { cutsceneFor } from '../fate/cutscenes.js';
 import {
   unlockAudio, setVolume, setVoiceEnabled, playSound, startAmbience, stopAmbience,
-  setHeartbeat, speakCave, hushCave, restAudio, audioStatus,
+  setHeartbeat, speakCave, hushCave, restAudio, audioStatus, setFateSound, setFateWalking,
 } from './audio.js';
 import {
   PUBLIC_CAVE, cleanCaveName, cleanPlayerName, randomPlayerName, soloRoom, roomLabel, retryDelay,
@@ -136,6 +142,18 @@ if (selfModel.userData.parts.tag) selfModel.userData.parts.tag.visible = false;
 scene.add(selfModel);
 
 scene.add(camera);
+
+// What a fate does to where you look from and how much light there is.
+const eyes = createEyes({ camera, outside: cineCamera, scene, sky: skyLight, sun: dirLight, lamp: helmetLight });
+
+/** One named slot of this browser's storage, or nothing where that is blocked. */
+function storageFor(name) {
+  const key = `fatebinder.${name}.v1`;
+  return {
+    read: () => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
+    write: (value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ } },
+  };
+}
 
 // ─────────────────────────────────────────────────────────────
 //  PLAYER SETTINGS
@@ -465,6 +483,7 @@ controls.addEventListener('unlock', () => {
   if (hasStarted) {
     instructions.style.display = 'none';
     pausePanel.classList.add('show');
+    fateWeb.show(ledger.list.map((fate) => fate.key));
     document.getElementById('pause-cave').textContent = session ? roomLabel(session) : '';
     document.getElementById('pause-resume')?.focus();
   } else {
@@ -493,6 +512,28 @@ function voxelAt(bx, by, bz) {
     + (by - cy * CHUNK_SIZE) * CHUNK_SIZE
     + (bz - cz * CHUNK_SIZE) * CHUNK_SIZE * CHUNK_SIZE];
 }
+
+/** Ore and gems within reach of a point, nearest first. */
+function oresNear(at, reach) {
+  const found = [];
+  for (const key in chunks) {
+    const chunk = chunks[key];
+    if (!chunk.loaded) continue;
+    const ox = chunk.cx * CHUNK_SIZE, oy = chunk.cy * CHUNK_SIZE, oz = chunk.cz * CHUNK_SIZE;
+    if (Math.abs(ox + 8 - at.x) > reach + 8 || Math.abs(oy + 8 - at.y) > reach + 8 || Math.abs(oz + 8 - at.z) > reach + 8) continue;
+    for (let i = 0; i < CHUNK_VOLUME; i += 1) {
+      const type = chunk.voxels[i];
+      if (type !== 2 && type !== 3) continue;
+      const x = ox + (i % CHUNK_SIZE), y = oy + (Math.floor(i / CHUNK_SIZE) % CHUNK_SIZE), z = oz + Math.floor(i / (CHUNK_SIZE * CHUNK_SIZE));
+      const gap = Math.hypot(x - at.x, y - at.y, z - at.z);
+      if (gap <= reach) found.push({ x, y, z, type, gap });
+    }
+  }
+  return found.sort((a, b) => a.gap - b.gap);
+}
+
+const fates = createFates({ scene, renderer, materials: VOXEL_MATERIALS, solidAt, oresNear });
+const fateWeb = createWeb(document.getElementById('web'), storageFor('web'));
 
 class Chunk {
   constructor(cx, cy, cz) {
@@ -635,12 +676,13 @@ function resetRun() {
   myId = null;
   spawned = false;
   spawnY = null;
+  caveMouth = null;
   body = createBodyState();
   camera.position.set(0, 0, 0);
   oreCount = 0;
   hudOreEl.textContent = 'Ore: 0';
   deedProgress = createProgress();
-  activeFates.clear();
+  clearFates();
   pendingFateQuestion = pendingFateChoices = null;
   moralHistory = [];
   fateChronicle = [];
@@ -933,7 +975,7 @@ function connect() {
         if (!sync.players[uuid]) removeMiner(uuid);
       }
       const crewText = `Crew: ${crewCount}`;
-      if (hudCrewEl.textContent !== crewText) hudCrewEl.textContent = crewText;
+      if (crewText !== lastCrewText) hudCrewEl.textContent = lastCrewText = crewText;
 
       if (sync.chunk_deltas && sync.chunk_deltas.length > 0) {
         const grouped = new Map();
@@ -1190,7 +1232,6 @@ function playCutscene(spec, voiceLine) {
   cineLight.intensity = 8;
 }
 
-const CAVE_AIR = new THREE.Color(0x440000);
 const DEEP_DARK = new THREE.Color(0x080000);
 
 /** Let the dark close around the miner. 0 is the cave as it was. */
@@ -1199,7 +1240,7 @@ function closeIn(amount) {
   dirLight.intensity = 0.5 * (1 - 0.9 * amount);
   cineLight.intensity = 8 - 4 * amount;
   cineLight.distance = 22 - 14 * amount;
-  scene.background.lerpColors(CAVE_AIR, DEEP_DARK, amount);
+  scene.background.lerpColors(eyes.air, DEEP_DARK, amount);
   scene.fog.color.copy(scene.background);
   scene.fog.near = 12 - 10 * amount;
   scene.fog.far = 70 - 60 * amount;
@@ -1283,6 +1324,32 @@ function tickCutscene(now) {
     y = focusY + 0.35 + Math.sin(ease * Math.PI) * 0.25;
     fov = 52 + 8 * ease;
     roll = Math.sin(ease * Math.PI * 2) * 0.04;
+  } else if (spec.kind === 'height') {
+    const r = 1.1 + 1.5 * ease;
+    x = body.x - fx * r; z = body.z - fz * r;
+    y = focusY + 1.2 + 3.6 * ease;
+    fov = 58 + 4 * ease;
+    roll = 0.05 * ease;
+  } else if (spec.kind === 'circle') {
+    const angle = Math.atan2(fz, fx) + 0.5 + ease * 4.6;
+    const r = 3.1 - 0.6 * Math.sin(ease * Math.PI);
+    x = body.x + Math.cos(angle) * r;
+    z = body.z + Math.sin(angle) * r;
+    y = focusY + 0.2 + 0.25 * Math.sin(ease * 5);
+    fov = 50;
+  } else if (spec.kind === 'low') {
+    const r = 2.5 - 0.8 * ease;
+    x = body.x + fx * r + rx * 0.5; z = body.z + fz * r + rz * 0.5;
+    y = feetY + 0.16 + 0.1 * ease;
+    lookY = focusY + 0.35 + 0.25 * ease;
+    fov = 66 + 8 * ease;
+  } else if (spec.kind === 'turn') {
+    const r = 3.4 - 0.9 * ease;
+    x = body.x + fx * r; z = body.z + fz * r;
+    y = focusY + 0.3;
+    // Held back a little for anybody who has asked for less of this.
+    roll = (settings.calm ? 0.12 : 0.62) * Math.sin(ease * Math.PI) * (spec.fromOther ? -1 : 1);
+    fov = 50 + 12 * ease;
   } else {
     // deep: start close behind the shoulder, then pull away into the tunnel.
     const r = 1.8 + 3.4 * ease;
@@ -1311,7 +1378,7 @@ function strikeEffect(strike) {
     pole: strike.pole,
     tier: Number(strike.tier) || 3,
     magnitude: Number(strike.magnitude) || 0,
-    duration: Number(strike.duration) || 20,
+    duration: Number(strike.duration) || 30,
     note: strike.note || '',
   };
 }
@@ -1491,18 +1558,12 @@ function recordDeedEvent(event) {
 // ─────────────────────────────────────────────────────────────
 //  FATE WEAVING
 // ─────────────────────────────────────────────────────────────
-function hudNumber(id, fallback) {
-  const raw = document.getElementById(id)?.innerText ?? '';
-  const n = parseInt(raw.replace(/[^0-9-]/g, ''), 10);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 async function submitFateQuestion(question, answer) {
 
   // Everyone in the room, us included. The fate is going to land on somebody
   // else, so the party has to be accurate about who is still standing.
   const party = [
-    { id: myId, name: myName, health: hudNumber('hud-hp', 100), ore: hudNumber('hud-ore', 0) },
+    { id: myId, name: myName, health, ore: oreCount },
     ...Object.entries(otherPlayers).map(([id, p]) => ({
       id, name: p.name, health: p.health ?? 100, ore: p.ore ?? 0,
     })),
@@ -1622,11 +1683,13 @@ function createMineParticles(pos, kind = 'rock') {
 // the voxel grid instead of raycasting meshes, which is far cheaper per frame.
 function voxelInReach() {
   camera.getWorldDirection(forwardVec);
-  return castRay(camera.position.toArray(), forwardVec.toArray(), 8 * fateMods.reach, solidAt);
+  const from = [body.x, body.y + eyes.lift(body, solidAt), body.z];
+  return castRay(from, forwardVec.toArray(), 8 * fateMods.reach * (pushedMods.reach ?? 1), solidAt);
 }
 
 let miningHeld = false;
 let mineCooldown = 0;
+const mineGap = () => 0.2 / (fateMods.mine * fateMods.time * (pushedMods.mine ?? 1));
 
 // Break whatever solid block the middle of the screen is on, if it is close
 // enough. Returns true when a block actually came away.
@@ -1636,17 +1699,82 @@ function mineAtCrosshair() {
   camera.updateMatrixWorld();
   const hit = voxelInReach();
   if (!hit) return false;
-  const { x: gx, y: gy, z: gz } = hit;
+  const dig = fates.fx.dig;
+  swingPickaxe(pickaxe);
+  if (dig.miss && Math.random() < dig.miss) {
+    playSound('clank');
+    hudLog('The pick turns in your hands.');
+    return true;
+  }
+  if (dig.blows) {
+    const key = `${hit.x},${hit.y},${hit.z}`;
+    blows = blows.key === key ? { key, count: blows.count + 1 } : { key, count: 1 };
+    if (blows.count < dig.blows) {
+      playSound('clank');
+      viewShake = Math.max(viewShake, 0.05);
+      createMineParticles(new THREE.Vector3(hit.x, hit.y, hit.z), 'rock');
+      return true;
+    }
+    blows = { key: '', count: 0 };
+  }
+  const more = alsoBroken(hit, dig);
+  breakBlock(hit.x, hit.y, hit.z);
+  for (const [x, y, z] of more) breakBlock(x, y, z, true);
+  if (fates.fx.push.ledger) pushMemory.mined += 1;
+  if (dig.chime) playSound('chime', chimes += 1);
+  if (dig.beep) playSound('beep');
+  if (fates.fx.push.recoil) {
+    const kick = fates.fx.push.recoil;
+    body = applyImpulse(body, -forwardVec.x * kick, 1.6 + kick * 0.22, -forwardVec.z * kick);
+    viewShake = Math.max(viewShake, 0.35);
+  }
+  return true;
+}
+
+let blows = { key: '', count: 0 };
+let chimes = 0;
+
+// The other blocks a fate takes with the one that was struck.
+function alsoBroken(hit, dig) {
+  const more = [];
+  if (dig.blast) {
+    const widest = dig.blast > 1 ? 1.5 : 1;
+    for (let x = -1; x <= 1; x += 1) for (let y = -1; y <= 1; y += 1) for (let z = -1; z <= 1; z += 1) {
+      const far = Math.hypot(x, y, z);
+      // Not the ground you are standing on.
+      if (far > 0 && far <= widest && hit.y + y > body.y - 2.2 && solidAt(hit.x + x, hit.y + y, hit.z + z)) more.push([hit.x + x, hit.y + y, hit.z + z]);
+    }
+  }
+  const struck = voxelAt(hit.x, hit.y, hit.z);
+  if (dig.vein && struck >= 2) {
+    const seen = new Set([`${hit.x},${hit.y},${hit.z}`]);
+    const edge = [[hit.x, hit.y, hit.z]];
+    while (edge.length && more.length < dig.vein) {
+      const [x, y, z] = edge.shift();
+      for (let i = 0; i < 27 && more.length < dig.vein; i += 1) {
+        const at = [x + (i % 3) - 1, y + (Math.floor(i / 3) % 3) - 1, z + Math.floor(i / 9) - 1];
+        const type = voxelAt(...at);
+        if (seen.has(at.join()) || (type !== 2 && type !== 3)) continue;
+        seen.add(at.join());
+        edge.push(at);
+        more.push(at);
+      }
+    }
+  }
+  return more;
+}
+
+function breakBlock(gx, gy, gz, quietly = false) {
   const cx = Math.floor(gx / CHUNK_SIZE), cy = Math.floor(gy / CHUNK_SIZE), cz = Math.floor(gz / CHUNK_SIZE);
   const lx = gx - cx * CHUNK_SIZE, ly = gy - cy * CHUNK_SIZE, lz = gz - cz * CHUNK_SIZE;
   const blockType = voxelAt(gx, gy, gz);
+  if (!blockType || blockType === UNKNOWN) return;
   chunks[`${cx},${cy},${cz}`].setVoxel(lx, ly, lz, 0);
 
   const kind = blockType === 3 ? 'gem' : blockType === 2 ? 'ore' : 'rock';
-  playSound(kind);
+  if (!quietly || kind !== 'rock') playSound(kind);
   recordDeedEvent({ type: 'mine', block: kind });
   createMineParticles(new THREE.Vector3(gx, gy, gz), kind);
-  swingPickaxe(pickaxe);
   viewShake = Math.max(viewShake, kind === 'gem' ? 0.1 : 0.05);
 
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1654,7 +1782,6 @@ function mineAtCrosshair() {
       Mine: { chunk_x: cx, chunk_y: cy, chunk_z: cz, x: lx, y: ly, z: lz },
     }));
   }
-  return true;
 }
 
 // The first strike always bites immediately; holding on keeps the pick working
@@ -1662,7 +1789,7 @@ function mineAtCrosshair() {
 function startMining() {
   if (!controls.isLocked || dilemmaActive || cutsceneActive) return;
   miningHeld = true;
-  mineCooldown = 0.2;
+  mineCooldown = mineGap();
   mineAtCrosshair();
 }
 function stopMining() { miningHeld = false; }
@@ -1688,6 +1815,7 @@ const rightVec      = new THREE.Vector3();
 const PLAYER_RADIUS = 0.35;
 const EYE_HEIGHT    = 1.6;
 let spawned         = false;
+let caveMouth       = null;     // where you came in, and where home is
 let caveOpenedAt    = 0;
 let aimClock        = 0;
 let body            = createBodyState();
@@ -1698,6 +1826,7 @@ let viewLean        = 0;
 let strideGround    = 0;
 let landingDip      = 0;
 let viewShake       = 0;
+let lastCrewText    = '';
 let caveVoiceTimer  = null;
 let caveVoiceQueue  = [];
 let caveVoiceBusy   = false;
@@ -1820,9 +1949,9 @@ function bodyHits(x, y, z) {
 
 // ─────────────────────────────────────────────────────────────
 //  FATE CONSEQUENCES
-//  The weaver decides which of the 500 fates lands on whom. These are the
-//  hands and eyes it changes: speed, weight, reach, light, sight, and the
-//  feel of the cave around the player who carries the consequence.
+//  The weaver decides which of the 2,000 fates lands on whom. These are the
+//  knobs the first families turn: speed, weight, reach, light and sight.
+//  Everything else a fate does is data, and client/fates makes it happen.
 // ─────────────────────────────────────────────────────────────
 function makeFateLayer(id, extra) {
   const el = document.createElement('div');
@@ -1883,12 +2012,15 @@ function baseFateMods() {
     tremor: 0, tremorAxis: 'lateral', swayRoll: 0, swayPitch: 0,
     invertLook: false, invertStride: false, blur: 0, tint: null,
     vignette: 0, pulse: null, static: 0, mirror: null, whisper: null,
-    glitch: 0, lucid: null,
+    glitch: 0, lucid: null, grip: 1, mine: 1, time: 1,
   };
 }
 
 let fateMods = baseFateMods();
-const activeFates = new Map();
+const ledger = createLedger();
+const fateList = createFateList(document.getElementById('hud-fates'));
+let pushMemory = createPushMemory();
+let pushedMods = {};            // what this moment's shoves change, on top
 let nextWhisperAt = 0;
 
 function applyFateKnob(kind, pole, mag) {
@@ -1936,7 +2068,6 @@ function applyFateKnob(kind, pole, mag) {
 }
 
 function refreshFateStatics() {
-  helmetLight.intensity = 1.6 * fateMods.lamp;
   helmetLight.distance = 26 * Math.max(0.35, fateMods.lamp);
   scene.fog.near = Math.max(3, 12 * fateMods.gloom);
   scene.fog.far = Math.max(20, 70 * fateMods.gloom);
@@ -1944,6 +2075,7 @@ function refreshFateStatics() {
   const upright = camera.aspect < 1 ? 1.28 : 1;
   camera.fov = Math.min(118, Math.max(52, settings.fov * fateMods.fov * upright));
   camera.updateProjectionMatrix();
+  fates.fit(renderer.domElement.height, camera.fov);
   fateTintEl.style.backgroundColor = fateMods.tint ? fateMods.tint.color : 'transparent';
   fateTintEl.style.opacity = fateMods.tint ? String(fateMods.tint.alpha) : '0';
   fateVignetteEl.style.opacity = String(fateMods.vignette);
@@ -1952,15 +2084,23 @@ function refreshFateStatics() {
 
 function recomputeFates() {
   fateMods = baseFateMods();
-  for (const fate of activeFates.values()) {
-    applyFateKnob(fate.kind, fate.pole, fate.magnitude);
-  }
+  for (const fate of ledger.list) applyFateKnob(fate.kind, fate.pole, fate.magnitude);
+  const fx = fates.set(ledger.list, settings.calm);
+  for (const name in fx.mods) fateMods[name] = (fateMods[name] ?? 1) * fx.mods[name];
+  setFateSound(fx.hear);
+  forgetPushes(fx.push, pushMemory);
+  pushedMods = {};
   // Earned gear sits under the fates: a bad turn can blunt a good pick, but it
   // cannot take the pick out of your hands.
   fateMods.reach *= gear.reach;
   fateMods.lamp  *= gear.lamp;
   fateMods.speed *= gear.speed;
   fateMods.jump  *= gear.jump;
+  // However many pile up, you can still get about and still dig.
+  fateMods.speed = Math.min(2.6, Math.max(0.35, fateMods.speed));
+  fateMods.jump = Math.min(2.6, Math.max(0.4, fateMods.jump));
+  fateMods.gravity = Math.min(2.4, Math.max(0.22, fateMods.gravity));
+  fateMods.reach = Math.max(0.3, fateMods.reach);
   if (settings.calm) {
     fateMods.tremor *= 0.15;
     fateMods.swayRoll *= 0.3;
@@ -1972,34 +2112,74 @@ function recomputeFates() {
   refreshFateStatics();
 }
 
+// The words a fate hangs in the air are the ones that brought it about.
 function applyFateStrike(strike) {
-  const now = performance.now();
-  const duration = Math.max(4, Number(strike.duration) || 20);
-  activeFates.set(`${strike.kind}:${strike.pole}:${now}`, {
-    kind: strike.kind,
-    pole: strike.pole,
-    magnitude: Number(strike.magnitude) || 0,
-    until: now + duration * 1000,
-    label: strike.label || '',
-  });
+  const fate = ledger.add({ ...strike, text: quoteAnswer(strike.source_answer ?? '') }, performance.now());
+  fateWeb.found(fate.key);
   recomputeFates();
   hudLog('The cave answers.');
 }
 
+function clearFates() {
+  ledger.clear();
+  pushMemory = createPushMemory();
+  eyes.reset();
+  recomputeFates();
+  fateList.draw([], 0);
+}
+
 function tickFates(now) {
-  let changed = false;
-  for (const [key, fate] of activeFates) {
-    if (now >= fate.until) {
-      activeFates.delete(key);
-      changed = true;
-    }
-  }
+  const { begun, said, changed } = ledger.tick(now);
   if (changed) recomputeFates();
+  for (const fate of begun) {
+    fateWeb.found(fate.key);
+    hudLog(`It turns into something else: ${fate.label}.`);
+    playSound('thread');
+    queueCaveVoice(turnNarration(fate.effect));
+  }
+  for (const fate of said) hudLog(fate.say);
+  fateList.draw(ledger.list, now);
+  tickFateWords(now);
 
   if (fateMods.whisper && now >= nextWhisperAt) {
     const lines = WHISPERS[fateMods.whisper] || WHISPERS.plead;
     hudLog(lines[Math.floor(now / 4200) % lines.length]);
     nextWhisperAt = now + 4200;
+  }
+}
+
+// ── What a fate does to the writing on the screen ─────────────
+const MUDDLE = 'abcdefghijklmnoprstuvwyz';
+const muddled = new Map();
+let nextMuddleAt = 0;
+let nextCallAt = 0;
+
+const muddle = (text, share) => text.replace(/[\p{L}\d]/gu, (letter) => (
+  Math.random() < share ? MUDDLE[Math.floor(Math.random() * MUDDLE.length)] : letter));
+
+function tickFateWords(now) {
+  const { hud } = fates.fx;
+  document.body.classList.toggle('nameless', Boolean(hud.hide));
+  if (hud.scramble && now >= nextMuddleAt) {
+    nextMuddleAt = now + 260;
+    for (const el of document.querySelectorAll('.hud-stat:not(#hud-msg), .hud-fate-name, .deed-title, .deed-line')) {
+      const before = muddled.get(el);
+      // Somebody wrote to it since, so that is what it really says now.
+      const real = before && el.textContent === before.shown ? before.real : el.textContent;
+      const shown = muddle(real, 0.75 * hud.scramble);
+      muddled.set(el, { real, shown });
+      el.textContent = shown;
+    }
+  } else if (!hud.scramble && muddled.size) {
+    for (const [el, { real, shown }] of muddled) if (el.textContent === shown) el.textContent = real;
+    muddled.clear();
+  }
+  if (!hud.called) nextCallAt = 0;
+  else if (!nextCallAt) nextCallAt = now + 1500;
+  else if (now >= nextCallAt && controls.isLocked) {
+    nextCallAt = now + 5200 + Math.random() * 3800;
+    hudLog(`${myName}.`);
+    playSound('called');
   }
 }
 
@@ -2083,7 +2263,7 @@ function animate(refresh = performance.now()) {
 
   mineCooldown = Math.max(0, mineCooldown - delta);
   if (miningHeld && mineCooldown === 0 && !dilemmaActive && !cutsceneActive) {
-    if (mineAtCrosshair()) mineCooldown = 0.2;
+    if (mineAtCrosshair()) mineCooldown = mineGap();
     else mineCooldown = 0.08;
   }
   if (health <= 0 && downedUntil && now >= downedUntil) {
@@ -2104,7 +2284,7 @@ function animate(refresh = performance.now()) {
     if (spot) {
       body = createBodyState({ x: spot[0], y: spot[1], z: spot[2], onGround: true });
       camera.position.set(body.x, body.y, body.z);
-      if (spawnY === null) spawnY = spot[1];
+      if (spawnY === null) { spawnY = spot[1]; caveMouth = { x: spot[0], y: spot[1], z: spot[2] }; }
       faceOpenSpace(spot[0], spot[1], spot[2]);
       viewBob = viewBobX = viewBobY = viewLean = landingDip = 0;
       spawned = true;
@@ -2132,27 +2312,23 @@ function animate(refresh = performance.now()) {
       let wishZ = forwardVec.z * fwd + rightVec.z * strafe;
       if (fateMods.invertStride) { wishX = -wishX; wishZ = -wishZ; }
 
-      const step = stepBody(body, {
+      const wanted = {
         wishX, wishZ,
         jump: incapacitated ? false : jumpQueued,
         jumpHeld,
         sprint: (sprintHeld || stick.sprint) && !incapacitated,
         crouch: crouchHeld || incapacitated,
-      }, delta, { bodyHits, loadedAt: chunkLoadedAt }, {
-        speed: fateMods.speed,
-        jump: fateMods.jump,
-        gravity: fateMods.gravity,
-      });
-      body = step.state;
+      };
+      const moved = stepFated(wanted, delta * fateMods.time, now, incapacitated);
       jumpQueued = false;
       camera.position.set(body.x, body.y, body.z);
 
       // Landing has weight on the screen as well as in the solver.
-      if (step.events.jumped) playSound('jump');
-      if (step.events.landed) {
-        playSound('land', step.events.fallSpeed / 16);
-        landingDip = Math.min(0.16, step.events.fallSpeed * 0.009);
-        viewShake = Math.max(viewShake, Math.min(0.5, step.events.fallSpeed * 0.018));
+      if (moved.jumped) playSound('jump');
+      if (moved.landed) {
+        playSound('land', moved.fallSpeed / 16);
+        landingDip = Math.min(0.16, moved.fallSpeed * 0.009);
+        viewShake = Math.max(viewShake, Math.min(0.5, moved.fallSpeed * 0.018));
       }
 
       // Through a hole in the world: put the player back on solid ground.
@@ -2171,7 +2347,12 @@ function animate(refresh = performance.now()) {
   // One step per stride of ground actually covered.
   if (controls.isLocked && body.onGround && planar > 0.8) {
     strideGround += planar * delta;
-    if (strideGround > (sprintHeld || stick.sprint ? 2.5 : 1.95)) { strideGround = 0; playSound('step'); }
+    if (strideGround > (sprintHeld || stick.sprint ? 2.5 : 1.95)) {
+      strideGround = 0;
+      playSound('step');
+      const { stomp } = fates.fx.push;
+      if (stomp) { playSound('land', 0.5 * stomp); viewShake = Math.max(viewShake, (settings.calm ? 0.05 : 0.22) * stomp); }
+    }
   }
   if (bobStrength > 0.01) {
     viewBobX = Math.cos(viewBob) * 1.35 * bobStrength;
@@ -2227,8 +2408,10 @@ function animate(refresh = performance.now()) {
   }
 
   animatePickaxe(pickaxe, delta, now);
-  if (pickaxe) pickaxe.visible = controls.isLocked && spawned && !cutsceneActive;
+  holdPick(now);
+  if (pickaxe) pickaxe.visible = controls.isLocked && spawned && !cutsceneActive && !eyes.outside;
   if (cutsceneActive) animateMiner(selfModel, delta, 0);
+  feelFates(now, delta, planar);
 
   deedClock += delta;
   if (deedClock > 0.5 && spawnY !== null) {
@@ -2247,7 +2430,167 @@ function animate(refresh = performance.now()) {
   }
 
   tickCutscene(now);
-  renderer.render(scene, cutsceneActive ? cineCamera : camera);
+  fates.draw(now, Math.min(1, planar / 6), () => {
+    if (cutsceneActive || !spawned) renderer.render(scene, cutsceneActive ? cineCamera : camera);
+    else eyes.look(now, fates.fx, body, eyes.lift(body, solidAt), clearCameraDistance, (eye) => renderer.render(scene, eye));
+  });
+}
+
+// ─────────────────────────────────────────────────────────────
+//  A FATE IN YOUR LEGS
+//  The body asks for a step and the fates have their say first: a wind, a
+//  rope, a hiccup. client/fates/push.js decides, this carries it out.
+// ─────────────────────────────────────────────────────────────
+let againstWall = false;
+let lifted = false;             // thrown upwards, so nothing cuts the rise short
+let doorShutUntil = 0;
+
+const PUSH_SOUNDS = { trip: ['land', 0.3], yank: ['chain'], hiccup: ['hiccup'], creak: ['creak'], hop: ['jump'], rewind: ['whoosh'] };
+
+function stepFated(input, dt, now, helpless) {
+  const { push } = fates.fx;
+  const world = { bodyHits, loadedAt: chunkLoadedAt };
+  let wish = input;
+  let pushed = null;
+  if (Object.keys(push).length && !helpless) {
+    pushed = pushBody(push, pushMemory, body, input, dt, {
+      ahead: forwardVec, right: rightVec, home: caveMouth, ore: fates.ores()[0] ?? null, against: againstWall,
+    });
+    wish = pushed.input;
+    const [ix, iy, iz] = pushed.impulse;
+    if (ix || iy || iz) {
+      const standing = body.onGround && !iy;
+      body = applyImpulse(body, ix, iy, iz);
+      if (standing) body.onGround = true;
+      if (iy > 0) lifted = true;
+    }
+    if (pushed.hop) body = { ...body, vy: GAIT.jumpSpeed * fateMods.jump, onGround: false };
+    if (pushed.climb) body = { ...body, vy: Math.max(body.vy, pushed.climb), onGround: false };
+    if (pushed.place && !bodyHits(pushed.place.x, pushed.place.y, pushed.place.z)) moveTo(pushed.place);
+    for (const event of pushed.events) {
+      if (event.say) hudLog(event.say);
+      else if (event === 'skip') skipAhead();
+      else if (PUSH_SOUNDS[event]) playSound(...PUSH_SOUNDS[event]);
+    }
+  }
+  pushedMods = pushed?.mods ?? {};
+  const grip = fateMods.grip * (pushedMods.grip ?? 1);
+  const step = stepBody(body, { ...wish, jumpHeld: wish.jumpHeld || lifted }, dt, world, {
+    speed: fateMods.speed * (pushedMods.speed ?? 1),
+    jump: fateMods.jump * (pushedMods.jump ?? 1),
+    gravity: fateMods.gravity * (pushedMods.gravity ?? 1),
+    config: {
+      groundAccel: GAIT.groundAccel * grip,
+      groundDecel: GAIT.groundDecel * grip,
+      maxFall: pushed?.maxFall ?? GAIT.maxFall,
+    },
+  });
+  body = step.state;
+  if (pushed?.drift.some(Boolean)) body = carry(body, pushed.drift[0] * dt, pushed.drift[1] * dt, bodyHits);
+  againstWall = step.events.hitWall;
+  if (body.vy <= 0) lifted = false;
+
+  // Bounce: what you fall with, you get most of back.
+  const spring = step.events.landed && push.bounce && !wish.crouch ? step.events.fallSpeed * push.bounce : 0;
+  if (spring > 2.4) {
+    body = { ...body, vy: Math.min(13, spring), onGround: false };
+    lifted = true;
+    playSound('boing');
+  }
+  const doors = fates.doors();
+  if (doors.length) walkThrough(doors, now);
+  return step.events;
+}
+
+function moveTo(spot) {
+  body = createBodyState({ x: spot.x, y: spot.y, z: spot.z });
+}
+
+/** A few steps further on than you were, with no memory of taking them. */
+function skipAhead() {
+  for (let far = 6; far >= 2; far -= 0.5) {
+    const x = body.x + forwardVec.x * far, z = body.z + forwardVec.z * far;
+    for (const up of [0.05, 1.05, -0.95, -1.95, 2.05]) {
+      if (bodyHits(x, body.y + up, z) || !bodyHits(x, body.y + up - 1.2, z)) continue;
+      moveTo({ x, y: body.y + up, z });
+      playSound('whoosh');
+      return;
+    }
+  }
+}
+
+/** Into one door and out of another. With only one, back where you started. */
+function walkThrough(doors, now) {
+  const feet = body.y - EYE_HEIGHT;
+  const near = (door) => Math.hypot(door.x - body.x, door.z - body.z) < 0.75 && Math.abs(door.y - feet) < 1.6;
+  if (now < doorShutUntil || !doors.some(near)) return;
+  const others = doors.filter((door) => !near(door));
+  const out = others[Math.floor(Math.random() * others.length)];
+  const spot = out ? { x: out.x, y: out.y + EYE_HEIGHT + 0.1, z: out.z } : caveMouth;
+  if (!spot) return;
+  doorShutUntil = now + 2600;
+  for (const [dx, dz] of [[0, 1], [1, 0], [0, -1], [-1, 0], [0, 0]]) {
+    if (bodyHits(spot.x + dx, spot.y, spot.z + dz)) continue;
+    moveTo({ x: spot.x + dx, y: spot.y, z: spot.z + dz });
+    playSound('creak');
+    playSound('whoosh');
+    return;
+  }
+}
+
+// ── In your hands, in your eyes ───────────────────────────────
+let nextSwingAt = 0;
+const cleanRest = 0.55;         // the scale client/models.js gives the pick
+
+function holdPick(now) {
+  if (!pickaxe) return;
+  const { held } = fates.fx;
+  const t = now / 1000;
+  pickaxe.scale.setScalar(cleanRest * (held.size ?? 1));
+  if (held.left) { pickaxe.position.x *= -1; pickaxe.rotation.y *= -1; pickaxe.rotation.z *= -1; }
+  if (held.loose) {
+    const slip = Math.max(0, Math.sin(t * 1.9)) ** 6 * held.loose;
+    pickaxe.position.y -= slip * 0.3;
+    pickaxe.rotation.z += slip * 1.1;
+  }
+  if (!held.possessed) return;
+  pickaxe.rotation.z += Math.sin(t * 9) * 0.09 * held.possessed;
+  if (now >= nextSwingAt && controls.isLocked && !dilemmaActive && !cutsceneActive && health > 0) {
+    if (nextSwingAt && !miningHeld && !mineAtCrosshair()) swingPickaxe(pickaxe);
+    nextSwingAt = now + 900 + Math.random() * 1400 / held.possessed;
+  }
+}
+
+const gazeVec = new THREE.Vector3();
+
+function feelFates(now, delta, planar) {
+  if (!session || !spawned) return;
+  const { fx } = fates;
+  camera.getWorldDirection(gazeVec);
+  fates.step(delta, now, {
+    x: body.x, y: body.y, z: body.z, look: gazeVec, yaw: Math.atan2(-gazeVec.x, -gazeVec.z), speed: planar, ground: body.onGround,
+    rope: fx.push.tether ? pushMemory.anchor : null,
+  });
+  setFateWalking(controls.isLocked && body.onGround && planar > 0.8);
+  const felt = eyes.ease(delta, now, fx, { speed: planar });
+  if (felt.jolt && controls.isLocked) { viewShake = Math.max(viewShake, felt.jolt * 0.8); playSound('land', felt.jolt); }
+  if (felt.thunder) playSound('thunder');
+  if (cutsceneActive) return;
+  eyes.light(delta, now, fx, 1.6 * fateMods.lamp);
+  if (controls.isLocked && !dilemmaActive && (fx.view.drift || fx.view.gaze)) {
+    lookEuler.setFromQuaternion(camera.quaternion);
+    const slid = eyes.slide(delta, now, fx, lookEuler.x);
+    lookEuler.y += slid.yaw;
+    lookEuler.x = Math.max(-1.56, Math.min(1.56, lookEuler.x + slid.pitch));
+    camera.quaternion.setFromEuler(lookEuler);
+  }
+  // Watching yourself from behind means there has to be somebody to watch.
+  selfModel.visible = eyes.outside;
+  if (eyes.outside) {
+    selfModel.position.set(body.x, body.y - EYE_HEIGHT, body.z);
+    selfModel.rotation.y = Math.atan2(-gazeVec.x, -gazeVec.z);
+    animateMiner(selfModel, delta, planar);
+  }
 }
 
 function fitInterface() {
@@ -2284,7 +2627,10 @@ window.__fatebinder = {
       vx: body.vx, vy: body.vy, vz: body.vz,
       onGround: body.onGround,
     },
-    activeFates: activeFates.size,
+    activeFates: ledger.size,
+    fates: ledger.list.map(({ key, tier, nextLabel }) => ({ key, tier, then: nextLabel })),
+    felt: { ...fates.active(), push: Object.keys(fates.fx.push), mods: { ...fateMods } },
+    web: fateWeb.size,
     aim: {
       yaw: camera.rotation.y,
       pitch: camera.rotation.x,
@@ -2310,13 +2656,14 @@ window.__fatebinder = {
     },
   }),
   injectStrike: (strike) => handleFateStrike(strike),
+  clearFates: () => clearFates(),
   speak: (text) => queueCaveVoice(text),
   skipCutscene: () => endCutscene(),
   // Turn the view towards a solid line in the cave. Used by the browser test
   // so mining can be exercised through the real click path without depending
   // on where a random cave spawn happens to look.
   aimAtSolid: () => {
-    const origin = camera.position.clone();
+    const origin = new THREE.Vector3(body.x, body.y + eyes.lift(body, solidAt), body.z);
     const dir = new THREE.Vector3();
     const limit = 8 * fateMods.reach - 0.2;
     const rockAt = (bx, by, bz) => {

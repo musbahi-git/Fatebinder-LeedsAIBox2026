@@ -11,6 +11,7 @@ import {
   shouldTellSource,
   witnessRoll,
   quoteAnswer,
+  turnNarration,
   _internals,
 } from './voice.js';
 
@@ -35,7 +36,7 @@ test('the cave speaks in its own voice and quotes the answer', () => {
   assert.ok(text.length > 120);
 });
 
-test('every one of the five hundred fates has a mechanical telling', () => {
+test('every one of the two thousand fates has a mechanical telling', () => {
   for (const fate of EFFECTS) {
     const line = mechanicsFor(fate, {});
     assert.ok(line.length > 8, `${fate.id} has no mechanics line`);
@@ -232,4 +233,12 @@ test('a narrator line leads a hidden telling and still hides the source', () => 
 test('an empty narrator line changes nothing', () => {
   assert.equal(telling({ opening: '' }), telling());
   assert.equal(telling({ opening: '   ' }), telling());
+});
+
+test('a fate that turns into another is told as one, with its real cost', () => {
+  for (const effect of EFFECTS.filter((e) => e.duration === 30)) {
+    const text = turnNarration(effect);
+    assert.match(text, /^[A-Z].{40,}[.?!]$/, effect.id);
+    assert.ok(text.endsWith(mechanicsFor(effect)), effect.id);
+  }
 });

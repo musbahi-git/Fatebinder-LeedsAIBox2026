@@ -5,8 +5,12 @@
 // speech voices the player's own system has, slowed down and pitched low. A
 // machine with no voices, or no audio at all, plays the same game in silence.
 
+import { createFateSound } from './fates/sound.js';
+
 let ctx = null;
 let master = null;
+let kit = null;               // what the fates play on, once there is sound
+const fateSound = createFateSound();
 let wet = null;
 let ambience = null;
 let noiseBuffer = null;
@@ -56,7 +60,19 @@ export function unlockAudio() {
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -12;
     limiter.ratio.value = 8;
-    master.connect(limiter).connect(ctx.destination);
+    // Everything passes through a veil a fate can draw, and a fate can also
+    // make it all come back again.
+    const veil = ctx.createBiquadFilter();
+    veil.type = 'lowpass';
+    veil.frequency.value = 20000;
+    const level = ctx.createGain();
+    const echo = ctx.createGain();
+    echo.gain.value = 0;
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = 0.38;
+    master.connect(veil).connect(level).connect(limiter).connect(ctx.destination);
+    level.connect(echo).connect(delay).connect(echo);
+    delay.connect(limiter);
 
     const reverb = ctx.createConvolver();
     reverb.buffer = makeCaveImpulse();
@@ -64,6 +80,7 @@ export function unlockAudio() {
     wet.gain.value = 0.55;
     wet.connect(reverb).connect(master);
     noiseBuffer = makeNoise(2);
+    kit = { ctx, tone, burst, noise: makeNoise(5), out: master, veil, echo, level };
   }
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return true;
@@ -98,10 +115,11 @@ function envelope(gain, attack, decay, at, echo = 0.5) {
 
 function tone({ freq, to = freq, type = 'sine', gain = 0.2, attack = 0.004, decay = 0.3, delay = 0, echo = 0.5 }) {
   const at = ctx.currentTime + delay;
+  const bend = fateSound.bend;
   const osc = ctx.createOscillator();
   osc.type = type;
-  osc.frequency.setValueAtTime(freq, at);
-  if (to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(1, to), at + attack + decay);
+  osc.frequency.setValueAtTime(freq * bend, at);
+  if (to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(1, to * bend), at + attack + decay);
   osc.connect(envelope(gain, attack, decay, at, echo));
   osc.start(at);
   osc.stop(at + attack + decay + 0.05);
@@ -113,7 +131,7 @@ function burst({ freq, q = 1, type = 'bandpass', gain = 0.3, attack = 0.002, dec
   src.buffer = noiseBuffer;
   const filter = ctx.createBiquadFilter();
   filter.type = type;
-  filter.frequency.value = freq;
+  filter.frequency.value = freq * fateSound.bend;
   filter.Q.value = q;
   src.connect(filter).connect(envelope(gain, attack, decay, at, echo));
   src.start(at, Math.random() * 1.5);
@@ -180,6 +198,29 @@ const SOUNDS = {
     const f = vary(1150, 0.35);
     tone({ freq: f, to: f * 1.5, gain: 0.05 + Math.random() * 0.05, decay: 0.07, echo: 1.6 });
   },
+  clank() {
+    tone({ freq: vary(1900, 0.1), type: 'square', gain: 0.05, decay: 0.12 });
+    burst({ freq: vary(3200, 0.2), q: 5, gain: 0.3, decay: 0.05 });
+  },
+  chain() {
+    for (let i = 0; i < 5; i += 1) burst({ freq: vary(2700, 0.3), q: 8, gain: 0.2, decay: 0.04, delay: i * 0.045 });
+  },
+  creak() { tone({ freq: vary(210, 0.3), to: 120, type: 'sawtooth', gain: 0.06, attack: 0.14, decay: 0.5, echo: 0.9 }); },
+  boing() { tone({ freq: 150, to: 430, type: 'triangle', gain: 0.24, attack: 0.01, decay: 0.3, echo: 0.3 }); },
+  hiccup() { tone({ freq: 300, to: 760, type: 'triangle', gain: 0.24, attack: 0.01, decay: 0.09, echo: 0.3 }); },
+  whoosh() { burst({ freq: 800, q: 0.7, gain: 0.34, attack: 0.16, decay: 0.3, echo: 0.9 }); tone({ freq: 620, to: 130, gain: 0.1, attack: 0.02, decay: 0.4, echo: 0.9 }); },
+  beep() { tone({ freq: 660, to: 990, type: 'square', gain: 0.055, decay: 0.09, echo: 0.1 }); },
+  chime(step = 0) { tone({ freq: [523.3, 587.3, 659.3, 784, 880, 1046.5][step % 6], gain: 0.14, decay: 0.9, echo: 0.9 }); },
+  thunder() {
+    burst({ freq: 1400, q: 0.4, gain: 0.5, decay: 0.16, echo: 1 });
+    burst({ freq: 130, type: 'lowpass', gain: 1, attack: 0.05, decay: 2.6, delay: 0.14, echo: 1 });
+  },
+  called() {
+    for (const [i, f] of [330, 262, 294].entries()) tone({ freq: f, to: f * 0.94, type: 'triangle', gain: 0.07, attack: 0.09, decay: 0.38, delay: i * 0.3, echo: 1.6 });
+  },
+  thread() {
+    for (const [i, f] of [277.2, 311.1, 415.3].entries()) tone({ freq: f, to: f * 1.5, gain: 0.1, attack: 0.05, decay: 0.9, delay: i * 0.08, echo: 1 });
+  },
   heart() {
     tone({ freq: 62, to: 40, gain: 0.55, decay: 0.13, echo: 0.1 });
     tone({ freq: 56, to: 36, gain: 0.4, decay: 0.16, delay: 0.24, echo: 0.1 });
@@ -191,6 +232,10 @@ export function playSound(name, ...args) {
   if (!ready() || !SOUNDS[name]) return;
   try { SOUNDS[name](...args); } catch { /* a missed sound is not worth a broken frame */ }
 }
+
+/** Everything the fates in force want heard, as { name: strength }. */
+export function setFateSound(hear) { fateSound.set(hear, kit); }
+export function setFateWalking(on) { fateSound.walking(on); }
 
 /** The bed of the cave: slow air, a low beating drone, and water somewhere. */
 export function startAmbience() {
@@ -361,6 +406,7 @@ export function audioStatus() {
     volume,
     voiceOn,
     played: { ...played },
+    fate: Object.keys(fateSound.hear),
   };
 }
 

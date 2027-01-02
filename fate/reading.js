@@ -145,7 +145,10 @@ export function readAnswer(text) {
 
   // Force is how hard the answer lands, not how long it is. Short, flat
   // refusals are forceful; long, qualifying answers are not.
-  let force = 0;
+  // An ordinary sentence starts a little above nothing, so that hedging can
+  // pull it down and meaning it can push it up.
+  let force = 0.1;
+  force += Math.min(0.14, Math.abs(warmth) * 0.14);
   force += Math.min(0.28, exclamations * 0.14);
   force += Math.min(0.22, capsWords * 0.11);
   force += Math.min(0.2, intenseHits * 0.06);
@@ -227,16 +230,17 @@ export function readAnswer(text) {
 /** Which tier of a fate an answer's force calls for. */
 export function tierForReading(reading) {
   const force = clamp(Number(reading?.force) || 0, 0, 1);
-  if (force < 0.12) return 1;
-  if (force < 0.3) return 2;
-  if (force < 0.52) return 3;
-  if (force < 0.76) return 4;
+  // Most people answer plainly, and a plain answer still has to be felt.
+  if (force < 0.04) return 1;
+  if (force < 0.095) return 2;
+  if (force < 0.23) return 3;
+  if (force < 0.36) return 4;
   return 5;
 }
 
 /** Which of the two durations an answer's weight calls for. */
 export function durationForReading(reading) {
-  return (Number(reading?.weight) || 0) >= 0.48 ? 45 : 20;
+  return (Number(reading?.weight) || 0) >= 0.2 ? 60 : 30;
 }
 
 /** Who an answer's shape wants the consequence to land on. */

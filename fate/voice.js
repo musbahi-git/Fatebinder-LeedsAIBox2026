@@ -11,7 +11,7 @@
 // cost you. That telling is built from the real numbers the game is about to
 // apply, so it cannot promise a wound the game does not open.
 
-import { durationWord } from './effects.js';
+import { durationWord, poleByKey, threadFrom } from './effects.js';
 
 const HASH_OFFSET = 2166136261;
 
@@ -87,6 +87,26 @@ const OPENINGS = [
   { tone: 'any', line: 'I have it now.' },
   { tone: 'any', line: 'Let me answer that.' },
   { tone: 'any', line: 'The tunnel brought me your words.' },
+  { tone: 'plain', line: 'So that is how you would do it.' },
+  { tone: 'plain', line: 'I had a bet with myself. You have just settled it.' },
+  { tone: 'plain', line: 'The last one said something close to that. Close, and not the same.' },
+  { tone: 'plain', line: 'I have put that with the others.' },
+  { tone: 'plain', line: 'You took your time. I have plenty.' },
+  { tone: 'plain', line: 'That went down a long way before it stopped.' },
+  { tone: 'warm', line: 'I had nearly forgotten that people talk like that.' },
+  { tone: 'warm', line: 'Somebody brought you up properly. I wonder if they know where you are.' },
+  { tone: 'warm', line: 'That was kindly meant. I can work with that.' },
+  { tone: 'warm', line: 'You would be surprised how few of them say so.' },
+  { tone: 'warm', line: 'Even the water stopped to listen.' },
+  { tone: 'cold', line: 'You said that quite easily.' },
+  { tone: 'cold', line: 'I did wonder when that one would come out.' },
+  { tone: 'cold', line: 'The rock has gone quiet. It is not used to being outdone.' },
+  { tone: 'cold', line: 'Say it again and watch the lamp.' },
+  { tone: 'cold', line: 'I have had worse down here. Not often, and not for long.' },
+  { tone: 'any', line: 'I can feel where that one went in.' },
+  { tone: 'any', line: 'Very well.' },
+  { tone: 'any', line: 'I was hoping somebody would say that.' },
+  { tone: 'any', line: 'Everything you say down here goes somewhere.' },
 ];
 
 const QUOTE_FRAMES = [
@@ -100,6 +120,16 @@ const QUOTE_FRAMES = [
   (q) => `I wrote this where the dark keeps things: "${q}".`,
   (q) => `"${q}". Short enough to carry. Heavy enough to keep.`,
   (q) => `This is the part I kept: "${q}".`,
+  (q) => `"${q}", you said, and the lamp moved.`,
+  (q) => `Those were the words: "${q}".`,
+  (q) => `"${q}". I have said it over to myself twice.`,
+  (q) => `I pulled on one end of it and it was this: "${q}".`,
+  (q) => `You put it plainly. "${q}".`,
+  (q) => `"${q}". The walls have it by heart already.`,
+  (q) => `What reached the bottom was "${q}".`,
+  (q) => `"${q}". I would not have put it that way, but I am not you.`,
+  (q) => `I am holding "${q}" up to what light there is.`,
+  (q) => `"${q}". There is room in that for both of us.`,
 ];
 
 const REPORT_OPENINGS = [
@@ -109,6 +139,10 @@ const REPORT_OPENINGS = [
   'This one came from further up the tunnel.',
   'Another mouth gave me this.',
   'The tunnel was carrying this long before you arrived.',
+  'I have mixed up my voices. This one was lying on top.',
+  'You were talking, and I was still thinking about somebody else.',
+  'Here is one I had put by.',
+  'An older answer has come loose.',
 ];
 
 const SPEAKER_FRAMES = [
@@ -118,6 +152,9 @@ const SPEAKER_FRAMES = [
   (name, q) => `"${q}" — that was ${name}.`,
   (name, q) => `I have ${name}'s words now: "${q}".`,
   (name, q) => `This came from ${name}: "${q}".`,
+  (name, q) => `"${q}". ${name} thought nobody was listening.`,
+  (name, q) => `${name} left this lying about: "${q}".`,
+  (name, q) => `Ask ${name} about "${q}".`,
 ];
 
 const LEADS = [
@@ -131,6 +168,18 @@ const LEADS = [
   'Feel it.',
   'This is yours now.',
   'Do not say I did not warn you.',
+  'Now watch.',
+  'Hold out your hands.',
+  'I have just the thing.',
+  'It comes to this.',
+  'One thing leads to another.',
+  'Here it comes.',
+  'You will know it when it arrives.',
+  'I have turned it into something.',
+  'This seemed fair to me.',
+  'Mind your head.',
+  'It only took a moment to arrange.',
+  'I thought of this at once.',
 ];
 
 const CLOSERS = [
@@ -144,11 +193,23 @@ const CLOSERS = [
   'That is all.',
   'Breathe. Then walk.',
   'We are not finished.',
+  'You may go on digging.',
+  'Tell me if it hurts.',
+  'I am interested to see what you do with it.',
+  'Somebody had to have it.',
+  'It suits you.',
+  'The next one will be different.',
+  'You did ask, in a way.',
+  'I have all day. It is always the same day.',
+  'Try not to touch the walls.',
+  'Off you go.',
+  'It was nothing personal. It was a little personal.',
+  'I will think of another question.',
 ];
 
 const DURATION_LINES = {
-  20: ['It lasts twenty seconds.', 'Twenty seconds, no more.', 'It lifts quickly.', 'A short spell. Use it.'],
-  45: ['It lasts most of a minute.', 'It will not lift for a while.', 'It holds.', 'Give it a minute.'],
+  30: ['It lasts half a minute.', 'Thirty seconds, no more.', 'It lifts soon enough.', 'A short spell. Use it.', 'Half a minute. You have waited longer for less.'],
+  60: ['It lasts a minute.', 'It will not lift for a while.', 'It holds for a full minute.', 'Give it a minute.', 'A minute is longer than you think.'],
 };
 
 const TIER_WORDS = ['faintly', 'a little', 'plainly', 'hard', 'without mercy'];
@@ -224,13 +285,29 @@ export function mechanicsFor(effect, { hpDelta = null, oreMultiplier = null } = 
     }
     case 'lucid':
       return effect.pole === 'contrast' ? 'Every edge hardens.' : 'Colour floods back into the rock.';
-    default:
-      return '';
+    default: {
+      const does = poleByKey(`${effect.family}:${effect.pole}`)?.does;
+      return typeof does === 'function' ? does(clamp(mag, 0.1, 1)) : does ?? '';
+    }
   }
 }
 
+/** What the fate becomes when it lifts, if the answer was strong enough. */
+function threadLine(effect, seed) {
+  const next = threadFrom(effect ?? {});
+  const label = next && poleByKey(`${next.family}:${next.pole}`)?.label;
+  if (!label) return '';
+  return pick([
+    `When it lifts, it turns into something else: ${label}.`,
+    `There is a thread on it. The other end is ${label}.`,
+    `After that comes ${label}.`,
+    `It does not end there. It ends in ${label}.`,
+    `Pull it and you get ${label} next.`,
+  ], seed, 'thread');
+}
+
 function durationLine(effect) {
-  const list = DURATION_LINES[effect?.duration] ?? DURATION_LINES[20];
+  const list = DURATION_LINES[effect?.duration] ?? DURATION_LINES[30];
   return list[hashString(`duration|${effect?.id}`) % list.length];
 }
 
@@ -257,6 +334,8 @@ function consequenceBlock({ effect, hpDelta, oreMultiplier, seed }) {
   };
 }
 
+const BODILY = new Set(['vitality', 'fortune']);
+
 function compose({ opening, quote, effect, hpDelta, oreMultiplier, seed }) {
   const block = consequenceBlock({ effect, hpDelta, oreMultiplier, seed });
   return [
@@ -264,7 +343,11 @@ function compose({ opening, quote, effect, hpDelta, oreMultiplier, seed }) {
     quote,
     pick(LEADS, seed, 'lead'),
     block.note,
+    // Health and ore have their own families, which say so in their own words.
+    BODILY.has(effect?.family) ? '' : healthSentence({ hpDelta: hpDelta ?? 0 }),
+    BODILY.has(effect?.family) ? '' : oreSentence(oreMultiplier),
     block.tail,
+    threadLine(effect, seed),
     pick(CLOSERS, seed, 'close'),
   ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 }
@@ -338,7 +421,7 @@ function witnessConsequence({ effect, hpDelta = 0, oreMultiplier = 1, healthAfte
   const health = healthSentence({ hpDelta, healthAfter });
   const ore = oreSentence(oreMultiplier);
   const rawMechanics = mechanicsFor(effect, { hpDelta, oreMultiplier });
-  const mechanics = ['vitality', 'fortune'].includes(effect?.family) || overlaps(note, rawMechanics)
+  const mechanics = BODILY.has(effect?.family) || overlaps(note, rawMechanics)
     ? ''
     : rawMechanics;
   const length = durationLine(effect);
@@ -346,7 +429,7 @@ function witnessConsequence({ effect, hpDelta = 0, oreMultiplier = 1, healthAfte
   const body = [note, health, ore, mechanics].filter(Boolean);
   if (order === 1) body.reverse();
   if (order === 2 && body.length > 1) body.push(body.shift());
-  return `${body.join(' ')} ${length}`.replace(/\s+/g, ' ').trim();
+  return `${body.join(' ')} ${length} ${threadLine(effect, seed)}`.replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -436,3 +519,18 @@ export const _internals = {
   DURATION_LINES,
   durationWord,
 };
+
+const TURNS = [
+  'It is not finished with you.',
+  'That was only the start of it.',
+  'It lifts, and something else comes in behind it.',
+  'One thing leads to another down here.',
+  'You pulled on it. This is what was on the other end.',
+  'It has changed its mind about what it is.',
+];
+
+/** What the cave says when one fate lifts and the next one takes hold. */
+export function turnNarration(effect) {
+  const seed = `${effect.family}|${effect.pole}|${effect.tier}`;
+  return [pick(TURNS, seed, 'turn'), sentence(effect.note), mechanicsFor(effect)].filter(Boolean).join(' ');
+}

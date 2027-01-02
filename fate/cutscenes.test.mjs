@@ -36,6 +36,10 @@ test('large fates stage the scene their family belongs to', () => {
     lucid: 'colour',
     reach: 'deep',
     vitality: 'deep',
+    thunder: 'height',
+    kin: 'circle',
+    garden: 'low',
+    door: 'turn',
   };
   for (const [family, kind] of Object.entries(expected)) {
     const scene = cutsceneFor({ reading: plain, effect: strike(family, 4) });
@@ -78,6 +82,11 @@ test('nothing plays when the strike has already put the player down', () => {
     effect: strike('vitality', 5),
     healthAfter: 0,
   }), null);
+});
+
+test('a scene is headed by the name of what has hold of you', () => {
+  assert.equal(cutsceneFor({ reading: plain, effect: strike('rot', 5, { pole: 'spores' }) }).eyebrow, 'Spore Bloom');
+  assert.ok(cutsceneFor({ reading: plain, effect: strike('rot', 5) }).eyebrow.length > 5);
 });
 
 test('unknown or missing families are ignored', () => {
