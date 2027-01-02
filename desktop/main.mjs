@@ -15,6 +15,7 @@ const GAME = path.join(HERE, 'game');
 const SCHEME = 'fatebinder';
 const HOME = `${SCHEME}://game/index.html`;
 const ONLINE = 'wss://fatebinder-2066-server.onrender.com';
+const SITE = 'https://fatebinder-2066.onrender.com';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -129,7 +130,9 @@ function createWindow() {
     }
   });
   webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) shell.openExternal(url);
+    // The rules and privacy pages open as they are on the website.
+    const own = url.startsWith(`${SCHEME}://game/`) ? `${SITE}/${path.posix.basename(new URL(url).pathname)}` : url;
+    if (own.startsWith('https://')) shell.openExternal(own);
     return { action: 'deny' };
   });
   webContents.on('will-navigate', (event, url) => { if (url !== HOME) event.preventDefault(); });
